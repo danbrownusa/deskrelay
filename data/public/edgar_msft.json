@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "fetched_at": "2026-12-15T23:11:15Z",
+  "company": {
+    "name": "MICROSOFT CORP",
+    "short_name": "Microsoft",
+    "ticker": "MSFT",
+    "cik": "0000789019"
+  },
+  "concept": {
+    "taxonomy": "us-gaap",
+    "name": "PaymentsToAcquirePropertyPlantAndEquipment",
+    "label": "Payments to Acquire Property, Plant, and Equipment",
+    "unit": "USD"
+  },
+  "fiscal_year": 2026,
+  "total": {
+    "start": "2025-07-01",
+    "end": "2026-06-30",
+    "val": 115948000000,
+    "accn": "0001193125-26-323660",
+    "form": "10-K",
+    "filed": "2026-07-29",
+    "fy": 2026,
+    "fp": "FY",
+    "frame": "CY2026",
+    "filing_index_url": "https://www.sec.gov/Archives/edgar/data/789019/000119312526323660/0001193125-26-323660-index.htm",
+    "filing_url": "https://www.sec.gov/Archives/edgar/data/789019/000119312526323660/msft-20260630.htm"
+  },
+  "component": {
+    "start": "2025-07-01",
+    "end": "2025-09-30",
+    "val": 19394000000,
+    "accn": "0001193125-25-256321",
+    "form": "10-Q",
+    "filed": "2025-10-29",
+    "fy": 2026,
+    "fp": "Q1",
+    "frame": null,
+    "filing_index_url": "https://www.sec.gov/Archives/edgar/data/789019/000119312525256321/0001193125-25-256321-index.htm",
+    "filing_url": "https://www.sec.gov/Archives/edgar/data/789019/000119312525256321/msft-20250930.htm"
+  },
+  "prior_total": {
+    "start": "2024-07-01",
+    "end": "2025-06-30",
+    "val": 64551000000,
+    "accn": "0000950170-25-100235",
+    "form": "10-K",
+    "filed": "2025-07-30",
+    "fy": 2025,
+    "fp": "FY",
+    "frame": null,
+    "filing_index_url": "https://www.sec.gov/Archives/edgar/data/789019/000095017025100235/0000950170-25-100235-index.htm",
+    "filing_url": "https://www.sec.gov/Archives/edgar/data/789019/000095017025100235/msft-20250630.htm"
+  },
+  "sources": {
+    "companyfacts": "https://data.sec.gov/api/xbrl/companyfacts/CIK0000789019.json",
+    "submissions": "https://data.sec.gov/submissions/CIK0000789019.json"
+  }
+}

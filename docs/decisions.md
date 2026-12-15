@@ -6,7 +6,7 @@ changed, and the Entire checkpoint that records the session. Newest last.
 A checkpoint ID is filled in once the commit carrying the change exists
 (`entire checkpoint list`); until then it reads TBD.
 
-Prior checkpoint, G1 scaffolding (MemoryGateway, Voltara sources, load/ask scripts):
+Prior checkpoint, G1 scaffolding (MemoryGateway, the first sample sources, load/ask scripts):
 `01M9XRZVHBJ2CJ2K66BEHCZYC4`.
 
 ## D1. Provider: Gemini to OpenAI (2026-12-15)
@@ -86,20 +86,21 @@ Prior checkpoint, G1 scaffolding (MemoryGateway, Voltara sources, load/ask scrip
 
 - **Tried:** One paragraph of precedence rules in the answer prompt (correction, then
   firm draft, then filing), with the datasets' context in recall order.
-- **Learned:** Before any correction, gpt-4o-mini answered $80M for Maya: it reconciled
-  the Northstar model draft against the filing by itself, so the double-count the demo
-  is about never appeared. Reproduced on the first live run.
+- **Learned:** Before any correction, gpt-4o-mini answered with the filing's total for
+  Maya: it reconciled the Northstar model draft against the filing by itself, so the
+  double-count the demo is about never appeared. Reproduced on the first live run.
 - **Changed:** The prompt is now three ordered steps with "stop at the first that
   applies": an approved correction (a passage with a `record_id`) governs; otherwise
   the firm's own working figure is the answer, with the draft's arithmetic shown and one
   sentence on what the filing states; otherwise the filing. The context puts firm
   memory first and opens with a line the server derives from recall itself: which
   correction record ids came back, or `none`. Measured after the change: Maya (twice)
-  and Ben got $100M before the correction, Ben got $80M including the $20M pilot with
-  the record id and review code after it, and Omar got the filing's $80M throughout.
-  The `capex` object in `done` is sent only for that reconciled answer: the evidence
-  holds the filing's $80M and $20M, the answer states $80M, and no uncorrected draft
-  governs.
+  and Ben got the draft's double-counted total before the correction, Ben got the
+  filing's total, stated as including the double-counted component, with the record id
+  and review code after it, and Omar got the filing's total throughout. The `capex`
+  object in `done` is sent only for that reconciled answer: the evidence holds the
+  filing's total and its component, the answer states the filing's total, and no
+  uncorrected draft governs.
 - **Checkpoint:** TBD
 
 ## D6. A correction is `remembered` only after a recall returns it (2026-12-15)
@@ -136,4 +137,35 @@ Prior checkpoint, G1 scaffolding (MemoryGateway, Voltara sources, load/ask scrip
   `DESKRELAY_DISABLE_RESET=1`). `scripts/seed.py` uses the endpoint when a server is up
   and otherwise wipes the store files and seeds in its own process. The outage cases in
   `scripts/g2_check.py` run the app in-process with a stand-in gateway.
+- **Checkpoint:** TBD
+
+## D8. Real SEC EDGAR facts replace the made-up issuer (2026-12-15)
+
+- **Tried:** The demo ran on a made-up issuer. Its figures were invented, written into
+  hand-made sample files under `data/`, and repeated as constants in the code. Entries
+  D1 to D7 were measured on that first sample data.
+- **Learned:** The team's scope rule became: no made-up financial data anywhere, only
+  what EDGAR reports. EDGAR's company facts API carries one concept at several
+  durations, so a double count can be built from two reported facts whose overlap the
+  facts themselves prove: a fiscal year from the Form 10-K contains its first quarter
+  from the Form 10-Q. A pair of line items (a total and a sub-line) was not used,
+  because whether one reported concept sits inside another cannot be checked from the
+  facts alone, and the story must not claim it of a real company unchecked.
+- **Changed:** `deskrelay/edgar_seed.py` fetches Microsoft's company facts and
+  submissions at seed time. It picks the fiscal 2026 Form 10-K fact and the
+  first-quarter Form 10-Q fact of `us-gaap:PaymentsToAcquirePropertyPlantAndEquipment`,
+  checks from their dates and values that the quarter is a part of the year, and renders
+  the public facts document, the Northstar model draft, ticket R-17 and Meridian's note
+  M-8 from them. The draft's mistake is the year plus the quarter. The facts are cached
+  in `data/public/edgar_msft.json`, with a browser copy for mock mode in
+  `static/edgar_story.json`; a failed fetch falls back to the cache, and with neither,
+  seeding fails. The hand-made sample files are gone. The contract's field names stay
+  (`core_m`, `pilot_m`, `total_m`, `proposed_total_m`, `corrected_total_m`) and take
+  their values from the facts; `core_label`, `pilot_label` and the ticket's
+  `suggested_correction` are optional additions. The contact address SEC asks for in
+  the User-Agent comes from `DESKRELAY_SEC_USER_AGENT` in `.env` and is not in the
+  repository. The docs name figures in words and point to
+  `python -m deskrelay.edgar_seed` for the values. Not yet verified when this entry was
+  written: the session that made the change could not reach EDGAR or run Python, so the
+  first seed run is the test of the fact selection.
 - **Checkpoint:** TBD

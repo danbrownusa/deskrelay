@@ -60,15 +60,23 @@
             <div class="chat-agent-sub" id="sessionLabel">Session —</div>
           </div>
         </div>
-        <div class="chat-company"><span>Voltara Motors</span><span class="ticker">VLTA</span></div>
+        <div class="chat-company"><span>Microsoft</span><span class="ticker">MSFT</span></div>
       </div>
 
       <div class="messages" id="messages" aria-live="polite"></div>
 
       <div class="chips" id="chips">
-        <button type="button" class="chip" data-prompt="What is Voltara's total capex, including the pilot?">
+        <button type="button" class="chip" data-prompt="What was Microsoft's total capex in FY2026?">
           <svg class="icon icon-fill" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l2.100 6.300L20.500 11.500l-6.400 2.200L12 20l-2.100-6.300L3.500 11.500l6.400-2.200z"/></svg>
-          <span>What is Voltara's total capex, including the pilot?</span>
+          <span>What was Microsoft's total capex in FY2026?</span>
+        </button>
+        <button type="button" class="chip" data-prompt="What was NVIDIA's capex last fiscal year?">
+          <svg class="icon icon-fill" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l2.100 6.300L20.500 11.500l-6.400 2.200L12 20l-2.100-6.300L3.500 11.500l6.400-2.200z"/></svg>
+          <span>What was NVIDIA's capex last fiscal year?</span>
+        </button>
+        <button type="button" class="chip" data-prompt="Compare Apple's revenue and cash">
+          <svg class="icon icon-fill" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l2.100 6.300L20.500 11.500l-6.400 2.200L12 20l-2.100-6.300L3.500 11.500l6.400-2.200z"/></svg>
+          <span>Compare Apple's revenue and cash</span>
         </button>
       </div>
 
@@ -91,24 +99,24 @@
         <div class="capex-info">
           <h3>Capex reconciliation</h3>
           <div class="capex-totals">
-            <span class="capex-old" id="capexOld" hidden>$100M</span>
+            <span class="capex-old" id="capexOld" hidden>—</span>
             <span class="capex-arrow" id="capexArrow" hidden>→</span>
             <span class="capex-total" id="capexTotal">—</span>
           </div>
           <div class="capex-caption" id="capexCaption">Ask about capex to populate</div>
           <ul class="legend">
-            <li><span class="swatch swatch-core"></span><span id="capexCoreLabel">Core —</span></li>
-            <li><span class="swatch swatch-pilot"></span><span id="capexPilotLabel">Pilot —</span></li>
+            <li><span class="swatch swatch-core"></span><span id="capexCoreLabel">Rest of year —</span></li>
+            <li><span class="swatch swatch-pilot"></span><span id="capexPilotLabel">First quarter —</span></li>
           </ul>
         </div>
         <svg class="donut" viewBox="0 0 160 160" role="img" aria-labelledby="donutTitle">
-          <title id="donutTitle">Capex split: Core 75%, Pilot 25%</title>
+          <title id="donutTitle">Capex split: no figures yet</title>
           <circle class="donut-track" cx="80" cy="80" r="56"/>
-          <circle class="donut-core" id="donutCore" cx="80" cy="80" r="56" stroke-dasharray="263.890 87.960" stroke-dashoffset="0" transform="rotate(-90 80 80)"/>
-          <circle class="donut-pilot" id="donutPilot" cx="80" cy="80" r="56" stroke-dasharray="87.960 263.890" stroke-dashoffset="-263.890" transform="rotate(-90 80 80)"/>
+          <circle class="donut-core" id="donutCore" cx="80" cy="80" r="56" stroke-dasharray="0 351.860" stroke-dashoffset="0" transform="rotate(-90 80 80)"/>
+          <circle class="donut-pilot" id="donutPilot" cx="80" cy="80" r="56" stroke-dasharray="0 351.860" stroke-dashoffset="0" transform="rotate(-90 80 80)"/>
           <text class="donut-center" x="80" y="85" text-anchor="middle">USD</text>
-          <text class="donut-pct donut-pct-core" id="donutCorePct" x="119.600" y="124.600" text-anchor="middle">75%</text>
-          <text class="donut-pct donut-pct-pilot" id="donutPilotPct" x="40.400" y="45.400" text-anchor="middle">25%</text>
+          <text class="donut-pct donut-pct-core is-hidden" id="donutCorePct" x="80" y="29" text-anchor="middle"></text>
+          <text class="donut-pct donut-pct-pilot is-hidden" id="donutPilotPct" x="80" y="29" text-anchor="middle"></text>
         </svg>
       </section>
 

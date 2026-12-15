@@ -224,7 +224,9 @@ class MemoryGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("vector store unreachable", str(raised.exception))
 
     async def test_live_writes_skip_self_improvement_and_sessions(self) -> None:
-        await self.gateway.remember("Capex is $80M including the pilot.", "northstar_brain", "c-1")
+        await self.gateway.remember(
+            "The Form 10-K capex total includes the first quarter.", "northstar_brain", "c-1"
+        )
         ((args, kwargs),) = self.fake.remember_calls
         self.assertEqual(kwargs, {"dataset_name": "northstar_brain", "self_improvement": False})
         self.assertTrue(args[0].literal_text)

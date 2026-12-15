@@ -67,8 +67,19 @@ _REVIEW_CODE_IN_TEXT = re.compile(r"\b(?:review\s+)?code[:\s]+([A-Z0-9][A-Z0-9-]
 _CORRECTION_SOURCE = "correction-"
 
 
-def _money(amount: int) -> re.Pattern[str]:
-    return re.compile(rf"\$\s*{amount}(?:\.0+)?\s*(?:million|mn|m)\b", re.I)
+def _story() -> Any:
+    """The demo story's EDGAR facts as last cached, or None before the first seed."""
+    from deskrelay.edgar_seed import cached_story
+
+    return cached_story()
+
+
+def _suggested_correction(ticket_id: str) -> str | None:
+    """The correction an analyst would write on the story's ticket, with its real figures."""
+    from deskrelay.edgar_seed import TICKET_ID
+
+    story = _story()
+    return story.correction_text if story is not None and ticket_id == TICKET_ID else None
 
 
 # --- request bodies -------------------------------------------------------------------
@@ -180,28 +191,36 @@ def build_cards(contexts: list[Any], sources: list[Any]) -> list[dict[str, Any]]
     return cards[:MAX_CARDS]
 
 
-def capex_summary(question: str, answer: str, recalled: Recalled) -> dict[str, int] | None:
-    """The reconciled Voltara capex breakdown, when the answer is that reconciliation.
+def capex_summary(question: str, answer: str, recalled: Recalled) -> dict[str, Any] | None:
+    """The reconciled capex breakdown, when the answer is that reconciliation.
 
-    Present only when the question or answer concerns Voltara capex, the recalled
-    evidence holds the filing's $80M total and $20M pilot, the answer itself states the
-    $80M total, and no uncorrected firm draft governs (a draft claiming $100M with no
-    approved correction in evidence means the answer is the draft's figure).
+    Every number is one of the story's EDGAR facts (``deskrelay.edgar_seed``): the
+    fiscal-year total, the first quarter inside it (``pilot_m``, the contract's name for
+    the component) and the rest of the year (``core_m``). Present only when the question
+    or answer concerns the story company's capex, the recalled evidence holds the
+    filing's total and its first-quarter component, the answer itself states the total,
+    and no uncorrected firm draft governs (a draft claiming the double-counted sum with
+    no approved correction in evidence means the answer is the draft's figure).
     """
+    from deskrelay.edgar_seed import mentions
+
+    story = _story()
+    if story is None:
+        return None
     text = f"{question}\n{answer}"
     if not _CAPEX_TOPIC.search(text):
         return None
-    if "voltara" not in f"{text}\n{recalled.context}".lower():
+    context = recalled.context
+    if not story.is_about(f"{text}\n{context}"):
         return None
-    if not (_money(80).search(recalled.context) and _money(20).search(recalled.context)):
+    if not (mentions(context, story.total_m) and mentions(context, story.component_m)):
         return None
     corrected = any(card.get("record_id") for card in recalled.cards)
-    if _money(100).search(recalled.context) and not corrected:
+    if mentions(context, story.wrong_m) and not corrected:
         return None
-    if not _money(80).search(answer):
+    if not mentions(answer, story.total_m):
         return None
-    total, pilot = 80, 20
-    return {"core_m": total - pilot, "pilot_m": pilot, "total_m": total}
+    return story.capex()
 
 
 def correction_document(
@@ -213,12 +232,14 @@ def correction_document(
         f"shared with {user.org} analysts" if share == "org" else f"kept private by {user.name}"
     )
     ticket_id, proposed = ticket["id"], ticket["proposed_total_m"]
+    story = _story()
+    subject = f"{story.company} fiscal year {story.fiscal_year}" if story is not None else "the"
     return (
-        f"Approved analyst correction {record_id} on Voltara Motors capital expenditure "
+        f"Approved analyst correction {record_id} on {subject} capital expenditure "
         f"(capex) for ticket {ticket_id}, approved by {user.name} of {user.org} Research on "
         f"{on} and {scope}: {text} This correction supersedes the research model draft's "
-        f"${proposed} million total on ticket {ticket_id}: the corrected total capital "
-        f"expenditure is ${corrected_total_m} million. The review code for this correction "
+        f"${proposed:,} million total on ticket {ticket_id}: the corrected total capital "
+        f"expenditure is ${corrected_total_m:,} million. The review code for this correction "
         f"is {review_code}.\n"
         f"record_id: {record_id}\n"
         f"review_code: {review_code}\n"
@@ -298,8 +319,10 @@ class Runtime:
         await self.memory_status()
         if not isinstance(self.gateway, MemoryGateway):
             return
+        story = _story()
+        subject = story.company if story is not None else "Total"
         try:
-            await self.gateway.recall("Voltara capital expenditure", list(SEEDED_DATASETS))
+            await self.gateway.recall(f"{subject} capital expenditure", list(SEEDED_DATASETS))
         except Exception as error:
             log.warning("Warm-up recall failed: %s", self.redact(type(error).__name__))
 
@@ -403,8 +426,10 @@ class Runtime:
     async def _verify(self, correction: dict[str, Any]) -> bool:
         """True once a recall on the correction's dataset returns its record id."""
         record_id, dataset = correction["record_id"], correction["dataset"]
+        story = _story()
+        whose = f"{story.company}'s" if story is not None else "the"
         queries = (
-            f"What is Voltara's total capex? Approved analyst correction {record_id}",
+            f"What is {whose} total capex? Approved analyst correction {record_id}",
             correction["text"],
             f"Approved analyst correction {record_id} review code {correction['review_code']}",
         )
@@ -536,6 +561,11 @@ def create_app(gateway: Any = None, store: Store | None = None,
         found = runtime.store.get_ticket(ticket_id, user.org)
         if found is None:
             raise HTTPException(status_code=404, detail="Ticket not found.")
+        # Optional addition to the contract: the correction text with the real figures,
+        # which the front end offers as the analyst's draft.
+        suggested = _suggested_correction(found["id"])
+        if suggested:
+            found["suggested_correction"] = suggested
         return found
 
     # -- chat ------------------------------------------------------------------------
@@ -666,8 +696,8 @@ def create_app(gateway: Any = None, store: Store | None = None,
             ),
             # Only a correction shared with the firm acts on the firm's ticket.
             ticket_note=(
-                f"[{record_id}] Approved by {user.name}: corrected total ${corrected}M "
-                f"(draft proposed ${ticket_row['proposed_total_m']}M). {text} "
+                f"[{record_id}] Approved by {user.name}: corrected total ${corrected:,}M "
+                f"(draft proposed ${ticket_row['proposed_total_m']:,}M). {text} "
                 f"Review code {review_code}."
             ) if org_share else None,
             corrected_total_m=corrected,

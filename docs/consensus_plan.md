@@ -1,5 +1,7 @@
 # DeskRelay — Group Consensus Plan (v1.1, locked 12:05 PM PT Dec 15 2026)
 
+> **Update after lock (2026-12-15).** This plan was written around a made-up issuer with invented figures. The build now uses a real one: Microsoft’s capital expenditure facts from SEC EDGAR (decision D8 in `docs/decisions.md`). The affected lines below were reworded to match and name figures in words; everything else is as locked.
+
 **Council result:** Round A (Fable 5.2 max, Astra 6.3 max, Gemini 4 Carbon high) → v1 merged by Codex GPT-6.3 Astra (max) after the Fable merge run died → Vote round 1: **all three APPROVE** (no must-have changes). Non-blocking tweaks from the votes are folded in under "v1.1 tweaks" at the end. Verified models: claude-fable-5-2 (modelUsage), gpt-6.3-astra (codex log), Gemini 4 Carbon (High) (agy cli.log model override).
 
 **Source:** group recording "New Recording 488" (12:38). Diarized transcript: transcript_diarized.txt (Gemini heard the raw audio); local whisper: transcript.txt. No names spoken; Speaker A (closest to mic, started recording) is likely Dan.
@@ -8,9 +10,9 @@
 
 ## 0. Disagreements between proposals and how v1 resolves each
 
-- **Product scope.** Consensus Plan v1 adopts Track 5, Company Brain, demonstrated through equity research. One fictional issuer, two competing firms, three analysts. The architecture remains applicable to other industries.
-- **Demo scenario.** Combine Fable’s fictional issuer with Astra’s double-counting mistake and judge-selected review code. This makes newly acquired memory independently verifiable.
-- **Model mistakes.** Keep C’s alerts and B’s scope discipline. Use analyst-confirmed corrections to synthetic model outputs. Skip backtesting and model evaluation.
+- **Product scope.** Consensus Plan v1 adopts Track 5, Company Brain, demonstrated through equity research. One issuer, two competing firms, three analysts. The architecture remains applicable to other industries.
+- **Demo scenario.** Combine Fable’s single-issuer scenario with Astra’s double-counting mistake and judge-selected review code. This makes newly acquired memory independently verifiable.
+- **Model mistakes.** Keep C’s alerts and B’s scope discipline. Use analyst-confirmed corrections to the firm’s model draft. Skip backtesting and model evaluation.
 - **Sharing.** The agent proposes a structured insight. The analyst chooses **Keep private**, **Share with firm**, or **Dismiss**. Raw conversations stay private.
 - **Cognee SDK versus MCP.** Ship the Python SDK. Gemini’s hybrid approach introduces additional infrastructure and persistence risks. Reconsider MCP only after every core gate passes.
 - **Frontend.** Adopt Astra’s static HTML/CSS/JavaScript approach with Fable and Gemini’s memory sidebar. Avoid framework setup unless someone already has a working template.
@@ -32,9 +34,9 @@
 | Northstar Research | Maya | Discovers and shares a correction |
 | Northstar Research | Ben | Benefits from another desk’s research |
 | Meridian Research | Omar | Competing analyst |
-| Voltara Motors | Fictional issuer | Shared research subject |
+| Microsoft (MSFT) | Real issuer, facts from SEC EDGAR | Shared research subject |
 
-All financial information is synthetic.
+Every financial figure is an XBRL fact from SEC EDGAR. The firms, analysts and tickets are demo scaffolding.
 
 ## 2. Architecture
 
@@ -95,7 +97,7 @@ Skip the stage toggle. Test an unavailable Cognee gateway and demonstrate that c
 
 | Dataset | Contents | Read access |
 |---|---|---|
-| `public_filings` | Synthetic Voltara 10-K, §4 | Everyone |
+| `public_filings` | Microsoft capital expenditure facts from SEC EDGAR (Form 10-K and Form 10-Q) | Everyone |
 | `northstar_brain` | Research draft, R-17 ticket, approved insights and corrections | Northstar |
 | `meridian_brain` | Independent analyst note and M-8 ticket | Meridian |
 | `northstar_maya_private` | Maya’s selected research notes | Maya |
@@ -107,12 +109,12 @@ Keep each fixture under approximately 30 lines.
 
 **The central mistake**
 
-- Voltara’s filing reports **$80 million in capital expenditure, including a $20 million pilot**.
-- A synthetic internal model draft incorrectly adds the pilot again and reports **$100 million**.
+- Microsoft’s Form 10-K reports **total capital expenditure for fiscal year 2026, which includes the first quarter** reported in the Form 10-Q.
+- The internal model draft incorrectly adds the first quarter again and reports **the double-counted sum**.
 - Northstar ticket R-17 requests a briefing for the investment committee.
 - Maya confirms the correction and establishes a firm-specific reconciliation requirement carrying a newly chosen review code.
 
-The filing supports the arithmetic. Only Northstar’s learned memory contains the review requirement and code.
+The filings support the arithmetic. Only Northstar’s learned memory contains the review requirement and code.
 
 ### Isolation implementation
 
@@ -166,7 +168,7 @@ Types include `Insight`, `ModelMistake` and optionally `SkillRule`.
 ```bash
 python memory_app.py load
 # Exit and open a new terminal.
-python memory_app.py ask "What does Voltara capex include, and what does R-17 request?"
+python memory_app.py ask "What does Microsoft's FY2026 capex include, and what does R-17 request?"
 ```
 
 The answer must retrieve details from both independently loaded sources without reloading them.
@@ -284,10 +286,10 @@ Schedule the first pass at **2:30 PM** and final verification after feature free
 | Time | Action and narration |
 |---|---|
 | **0–8s** | “Two competing research firms use the same AI platform and read the same filing. Their analysts keep repeating each other’s work and mistakes.” |
-| **8–16s** | Ben asks, “Can I circulate the Voltara capex briefing?” Show the public filing, R-17 and absence of a recorded firm warning. |
-| **16–29s** | Switch to Maya. “The model draft says $100 million. The filing says $80 million including the pilot.” Flag the mistake, enter a judge-selected review code and approve the company summary. Show the private reminder excluded. |
+| **8–16s** | Ben asks, “Can I circulate the Microsoft capex briefing?” Show the public filing, R-17 and absence of a recorded firm warning. |
+| **16–29s** | Switch to Maya. “The model draft adds the first quarter twice. The Form 10-K total already includes it.” Flag the mistake, enter a judge-selected review code and approve the company summary. Show the private reminder excluded. |
 | **29–43s** | While Cognee processes the correction, open the actual Entire decision checkpoint. “We compared private bookmarks, whole conversations and approved summaries. Here’s what we learned and the change we shipped.” |
-| **43–56s** | Confirm **Remembered**. Start a fresh conversation as Ben. Ask the identical question. Reveal the hold, $80 million correction, exact review code and Last hour evidence cards. |
+| **43–56s** | Confirm **Remembered**. Start a fresh conversation as Ben. Ask the identical question. Reveal the hold, the corrected Form 10-K total, exact review code and Last hour evidence cards. |
 | **56–64s** | “The Review Agent can act on what it remembers.” Confirm the R-17 update and show its persisted **Needs review** status. |
 | **64–74s** | Switch to Omar at Meridian. Same question, same filing, different company memory. No Northstar correction, review code or ticket. |
 | **74–80s** | “One analyst caught the mistake once. Every authorized colleague can benefit. Their competitor cannot access that research.” |
@@ -390,7 +392,7 @@ Stagger lunch around 1 PM. Use mentor office hours for unresolved Cognee and Ent
 2. Who owns the repository, final integration and submission account?
 3. Does everyone accept the proposed four-role assignment, with A presenting?
 4. Which laptop and funded LLM provider will run the demonstration?
-5. Will the group commit to the single Voltara correction workflow and the 3:20 PM feature freeze?
+5. Will the group commit to the single capex correction workflow and the 3:20 PM feature freeze?
 
 ---
 
@@ -399,7 +401,7 @@ Stagger lunch around 1 PM. Use mentor office hours for unresolved Cognee and Ent
 1. **Latency gates early (Fable).** Measure approve→verified-recall latency at G1 and G2, not 2:55. Build MemoryGateway for speed: parallel recall across datasets, question chips, render evidence cards from recall before generation ends. If >12 s in any of 10 runs at G2, move Omar's segment between the Entire checkpoint and Ben's fresh session (~24 s to index). If >25 s, Ben's reveal uses a correction approved before the demo, stated plainly.
 2. **Serialize Cognee calls (Gemini).** One asyncio.Lock inside MemoryGateway (embedded graph/vector/SQLite stores can lock-error if recall overlaps an in-flight remember). Use a fast extraction model for remember/cognify.
 3. **Ontology at the first scoped seed (Fable; Astra agrees it's core to Track 5).** B's 12:50–1:30 block = "Scoped recall, private memory, ontology in seed and runtime writes; go/no-go at G2". B's 2:15–2:55 block = "Correction feedback". Move one working ontology relationship and the single persistent R-17 update ABOVE recency filters in the cut list (Astra).
-4. **Make unique-insight flagging visible (all three).** Agent raises the flag itself: badge "New to Northstar: not in firm memory" / "Related firm insight found" from the duplicate check, then Maya approves; after sharing, show "Known model mistake — pilot capex double-counted". Keep Maya's excluded private reminder visible only in her "My last thought" card (empty for Ben).
+4. **Make unique-insight flagging visible (all three).** Agent raises the flag itself: badge "New to Northstar: not in firm memory" / "Related firm insight found" from the duplicate check, then Maya approves; after sharing, show "Known model mistake — first-quarter capex double-counted". Keep Maya's excluded private reminder visible only in her "My last thought" card (empty for Ben).
 5. **Say the time saved (Fable, Gemini).** 74–80 s line adds real rehearsal numbers: "Rechecking by hand took X minutes; Ben's agent surfaced it in Y seconds."
 6. **Repeatable demo baseline (Astra).** Snapshot the Cognee + SQLite stores before Maya shares (R-17 open, no correction) and restore before every rehearsal/judge demo.
 7. **Self-explanation via the persona dropdown (Gemini).** Add a "DeskRelay Builder" persona that reads build_decisions instead of a separate UI.
