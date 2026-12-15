@@ -1,0 +1,328 @@
+"""API contracts, checked against a stand-in gateway (no Cognee, no network, no provider).
+
+Run from the repo root:  ~/deskrelay-venv/bin/python -m unittest discover -s tests
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from deskrelay import app as app_module  # noqa: E402
+from deskrelay.app import OFFLINE_ANSWER, Recalled, capex_summary, create_app  # noqa: E402
+from deskrelay.config import Settings  # noqa: E402
+from deskrelay.memory import (  # noqa: E402
+    FOUND,
+    MISSING,
+    DatasetContext,
+    MemoryOffline,
+    RecallResult,
+    SourceReceipt,
+)
+from deskrelay.store import Store  # noqa: E402
+
+QUESTION = "What is Voltara's total capex and does it include the pilot?"
+FILING = (
+    "Voltara Motors expects total capital expenditures of $80 million for fiscal year 2026. "
+    "That $80 million total includes the $20 million pilot line."
+)
+DRAFT = "Northstar's research model draft puts Voltara's total capital expenditure at $100 million."
+CORRECTION = {"ticket_id": "R-17", "text": "Capex is $80M including the $20M pilot.", "share": "org"}
+
+
+class StubGateway:
+    """In-memory stand-in for MemoryGateway: per-dataset texts, switchable failures."""
+
+    def __init__(self) -> None:
+        self.memory: dict[str, list[str]] = {}
+        self.offline = False
+        self.fail_remember = False
+        self.lose_writes = False  # remember "succeeds" but nothing becomes recallable
+        self.recall_calls: list[list[str]] = []
+        self.remember_calls: list[tuple[str, str]] = []
+
+    async def ping(self) -> None:
+        if self.offline:
+            raise MemoryOffline("stub offline")
+
+    async def recall(self, query, datasets):
+        names = [datasets] if isinstance(datasets, str) else list(datasets)
+        self.recall_calls.append(names)
+        if self.offline:
+            raise MemoryOffline("stub offline")
+        contexts = []
+        for name in names:
+            texts = self.memory.get(name) or []
+            if texts:
+                nodes = "".join(
+                    f"Node: n\n__node_content_start__\n{text}\n__node_content_end__\n"
+                    for text in texts
+                )
+                contexts.append(DatasetContext(name, FOUND, context=f"Nodes:\n{nodes}"))
+            else:
+                contexts.append(DatasetContext(name, MISSING, detail="No dataset of this name."))
+        return RecallResult(query=query, datasets=names, contexts=contexts, sources=[])
+
+    async def remember(self, text, dataset, source_id):
+        self.remember_calls.append((dataset, source_id))
+        if self.offline or self.fail_remember:
+            raise MemoryOffline("stub offline")
+        if not self.lose_writes:
+            self.memory.setdefault(dataset, []).append(text)
+        return SourceReceipt(dataset, source_id, ["stub"], "completed")
+
+    async def close(self) -> None:
+        return None
+
+
+def events(body: str) -> list[tuple[str, dict]]:
+    """Parse an SSE body into (event, data) pairs."""
+    parsed = []
+    for frame in body.strip().split("\n\n"):
+        lines = dict(line.split(": ", 1) for line in frame.splitlines() if ": " in line)
+        parsed.append((lines["event"], json.loads(lines["data"])))
+    return parsed
+
+
+class ApiTests(unittest.TestCase):
+    def setUp(self) -> None:
+        scratch = tempfile.TemporaryDirectory(prefix="deskrelay-api-")
+        self.addCleanup(scratch.cleanup)
+        self.gateway = StubGateway()
+        self.gateway.memory = {"public_filings": [FILING], "northstar_brain": [DRAFT]}
+        settings = Settings(
+            llm_provider="test", llm_model="test-model", embedding_provider="test",
+            embedding_model="test-embedding", embedding_dimensions=8,
+            data_dir=Path(scratch.name), llm_api_key="", embedding_api_key="",
+            chat_models=("test-model",),
+        )
+        self.settings = settings
+        self.store = Store(Path(scratch.name) / "deskrelay.sqlite")
+        patches = (
+            mock.patch.object(app_module, "VERIFY_ATTEMPTS", 1),
+            mock.patch.object(app_module, "stream_answer", self.fake_answer),
+        )
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.answer = "The firm's current working figure is $100 million."
+        client = TestClient(create_app(gateway=self.gateway, store=self.store, settings=settings))
+        self.client = client.__enter__()  # one event loop for requests and background work
+        self.addCleanup(client.__exit__, None, None, None)
+
+    async def fake_answer(self, question, context, settings, model=None):
+        self.context_given = context
+        yield self.answer
+
+    def as_user(self, user: str) -> dict[str, str]:
+        return {"X-User": user}
+
+    def settled(self, record_id: str, user: str = "maya") -> dict:
+        for _ in range(200):
+            found = self.client.get(f"/api/corrections/{record_id}", headers=self.as_user(user))
+            if found.json()["status"] != "indexing":
+                return found.json()
+            time.sleep(0.02)
+        self.fail("the correction never left indexing")
+
+    def chat(self, who: str, **extra) -> list[tuple[str, dict]]:
+        response = self.client.post(
+            "/api/chat", headers=self.as_user(who), json={"message": QUESTION, **extra}
+        )
+        self.assertEqual(response.status_code, 200)
+        return events(response.text)
+
+    # -- identity and scope ----------------------------------------------------------
+
+    def test_unknown_or_missing_user_is_rejected_with_json_detail(self) -> None:
+        for headers in ({}, {"X-User": "mallory"}, {"X-User": " "}):
+            response = self.client.get("/api/tickets/R-17", headers=headers)
+            self.assertEqual(response.status_code, 401)
+            self.assertIsInstance(response.json()["detail"], str)
+
+    def test_datasets_come_from_the_user_never_from_the_request(self) -> None:
+        self.chat("omar", datasets=["northstar_brain"], user="maya", session_id="s-1")
+        self.assertEqual(
+            sorted(self.gateway.recall_calls[-1]),
+            ["meridian_brain", "public_filings", "user_omar"],
+        )
+        self.chat("maya", session_id="s-2")
+        self.assertEqual(
+            sorted(self.gateway.recall_calls[-1]),
+            ["northstar_brain", "public_filings", "user_maya"],
+        )
+
+    def test_omar_gets_no_northstar_cards_ticket_or_org_share(self) -> None:
+        cards = self.chat("omar")[0][1]["cards"]
+        self.assertEqual({card["dataset"] for card in cards}, {"public_filings"})
+        self.assertEqual(
+            self.client.get("/api/tickets/R-17", headers=self.as_user("omar")).status_code, 404
+        )
+        refused = self.client.post("/api/corrections", headers=self.as_user("omar"), json=CORRECTION)
+        self.assertEqual(refused.status_code, 403)
+        self.assertEqual(self.gateway.remember_calls, [])
+
+    # -- memory states -----------------------------------------------------------------
+
+    def test_offline_memory_is_reported_offline_and_nothing_is_invented(self) -> None:
+        self.gateway.offline = True
+        stream = self.chat("maya")
+        self.assertEqual(stream[0], ("evidence", {"memory_state": "offline", "cards": []}))
+        done = dict(stream)["done"]
+        self.assertEqual(done["answer"], OFFLINE_ANSWER)
+        self.assertNotIn("capex", done)
+        self.assertEqual(self.client.get("/api/health").json(), {"status": "ok", "memory": "offline"})
+
+    def test_missing_datasets_are_empty_not_offline(self) -> None:
+        self.gateway.memory = {}
+        stream = self.chat("ben")
+        self.assertEqual(stream[0], ("evidence", {"memory_state": "empty", "cards": []}))
+        recalled = self.client.post(
+            "/api/recall", headers=self.as_user("ben"), json={"query": QUESTION}
+        ).json()
+        self.assertEqual(recalled["memory_state"], "empty")
+        self.assertEqual(
+            {item["dataset"]: item["state"] for item in recalled["datasets"]},
+            {"public_filings": "empty", "northstar_brain": "empty", "ben_private": "empty"},
+        )
+
+    def test_unknown_model_is_a_json_400(self) -> None:
+        response = self.client.post(
+            "/api/chat", headers=self.as_user("maya"), json={"message": "hi", "model": "nope"}
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("detail", response.json())
+
+    # -- corrections -------------------------------------------------------------------
+
+    def test_correction_is_remembered_and_shows_as_a_card_for_ben_only(self) -> None:
+        created = self.client.post("/api/corrections", headers=self.as_user("maya"), json=CORRECTION)
+        self.assertEqual(created.status_code, 202)
+        body = created.json()
+        self.assertEqual((body["status"], body["visible_to"]), ("indexing", "Northstar analysts"))
+        record_id = body["record_id"]
+        self.assertEqual(self.settled(record_id)["status"], "remembered")
+        self.assertEqual(self.gateway.remember_calls, [("northstar_brain", f"correction-{record_id}")])
+
+        self.answer = f"Total capex is $80 million including the $20 million pilot ({record_id})."
+        stream = dict(self.chat("ben", session_id="fresh"))
+        card = stream["evidence"]["cards"][0]
+        self.assertEqual((card["dataset"], card["record_id"]), ("northstar_brain", record_id))
+        self.assertEqual(stream["done"]["capex"], {"core_m": 60, "pilot_m": 20, "total_m": 80})
+        self.assertTrue(self.context_given.startswith(
+            f"Approved analyst corrections recalled: {record_id}"
+        ))
+
+        self.answer = "Total capex is $80 million including the $20 million pilot."
+        omar = self.chat("omar")
+        self.assertNotIn(record_id, json.dumps(omar))
+        missing = self.client.get(f"/api/corrections/{record_id}", headers=self.as_user("omar"))
+        self.assertEqual(missing.status_code, 404)
+
+    def test_cognee_failure_never_reports_remembered_and_retry_never_repeats_the_ticket_action(
+        self,
+    ) -> None:
+        self.gateway.fail_remember = True
+        record_id = self.client.post(
+            "/api/corrections", headers=self.as_user("maya"), json=CORRECTION
+        ).json()["record_id"]
+        failed = self.settled(record_id)
+        self.assertEqual(failed["status"], "failed")
+        self.assertIn("error", failed)
+
+        for _ in range(2):  # still failing: the ticket action must not be applied again
+            retry = self.client.post(
+                f"/api/corrections/{record_id}/retry", headers=self.as_user("maya")
+            )
+            self.assertEqual(retry.status_code, 202)
+            self.assertEqual(self.settled(record_id)["status"], "failed")
+        ticket = self.client.get("/api/tickets/R-17", headers=self.as_user("ben")).json()
+        self.assertEqual((ticket["status"], ticket["corrected_total_m"]), ("approved", 80))
+        self.assertEqual(ticket["notes"].count(record_id), 1)
+
+        self.gateway.fail_remember = False
+        self.client.post(f"/api/corrections/{record_id}/retry", headers=self.as_user("maya"))
+        self.assertEqual(self.settled(record_id)["status"], "remembered")
+        again = self.client.post(f"/api/corrections/{record_id}/retry", headers=self.as_user("maya"))
+        self.assertEqual(again.json()["status"], "remembered")
+        writes = [call for call in self.gateway.remember_calls if not self.gateway.fail_remember]
+        self.assertEqual(len(self.gateway.memory["northstar_brain"]), 2)  # draft + one correction
+        self.assertEqual(len(writes), 4)  # three failed attempts and the one that stored it
+        ticket = self.client.get("/api/tickets/R-17", headers=self.as_user("ben")).json()
+        self.assertEqual(ticket["notes"].count(record_id), 1)
+
+    def test_a_write_that_cannot_be_recalled_is_failed_not_remembered(self) -> None:
+        self.gateway.lose_writes = True
+        record_id = self.client.post(
+            "/api/corrections", headers=self.as_user("maya"), json=CORRECTION
+        ).json()["record_id"]
+        self.assertEqual(self.settled(record_id)["status"], "failed")
+        self.gateway.lose_writes = False
+        self.client.post(f"/api/corrections/{record_id}/retry", headers=self.as_user("maya"))
+        # The write is recorded as done, so the retry verifies again without writing twice.
+        self.assertEqual(len(self.gateway.remember_calls), 1)
+        self.assertEqual(self.settled(record_id)["status"], "failed")
+
+    def test_private_correction_goes_to_the_private_dataset_and_leaves_the_ticket_alone(
+        self,
+    ) -> None:
+        created = self.client.post(
+            "/api/corrections", headers=self.as_user("maya"), json={**CORRECTION, "share": "private"}
+        ).json()
+        self.assertEqual(created["visible_to"], "Only Maya Chen")
+        self.assertEqual(self.settled(created["record_id"])["status"], "remembered")
+        self.assertEqual(self.gateway.remember_calls[0][0], "user_maya")
+        ticket = self.client.get("/api/tickets/R-17", headers=self.as_user("maya")).json()
+        self.assertEqual(ticket["status"], "open")
+        self.assertNotIn("corrected_total_m", ticket)
+        hidden = self.client.get(
+            f"/api/corrections/{created['record_id']}", headers=self.as_user("ben")
+        )
+        self.assertEqual(hidden.status_code, 404)
+
+    # -- static front end ------------------------------------------------------------
+
+    def test_static_front_end_is_served_when_the_directory_exists(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="deskrelay-static-") as folder:
+            Path(folder, "index.html").write_text("<h1>DeskRelay</h1>", encoding="utf-8")
+            Path(folder, "app.js").write_text("// front end", encoding="utf-8")
+            with mock.patch.object(app_module, "STATIC_DIR", Path(folder)):
+                app = create_app(gateway=self.gateway, store=self.store, settings=self.settings)
+            with TestClient(app) as client:
+                self.assertIn("DeskRelay", client.get("/").text)
+                self.assertEqual(client.get("/static/app.js").status_code, 200)
+                self.assertEqual(client.get("/app.js").status_code, 200)
+                self.assertEqual(len(client.get("/api/users").json()), 3)
+                missing = client.get("/api/nope")
+                self.assertEqual(missing.status_code, 404)
+                self.assertIn("detail", missing.json())
+
+    # -- capex summary -----------------------------------------------------------------
+
+    def test_capex_summary_needs_a_reconciled_answer(self) -> None:
+        def recalled(context: str, cards: list[dict]) -> Recalled:
+            return Recalled("ok", [], cards, context, 0.0)
+
+        reconciled = "Voltara's total capex is $80 million including the $20M pilot."
+        expected = {"core_m": 60, "pilot_m": 20, "total_m": 80}
+        self.assertEqual(capex_summary(QUESTION, reconciled, recalled(FILING, [])), expected)
+        # An uncorrected firm draft governs: no reconciliation to show.
+        self.assertIsNone(capex_summary(QUESTION, reconciled, recalled(FILING + DRAFT, [])))
+        corrected = recalled(FILING + DRAFT, [{"record_id": "COR-0000AAAA"}])
+        self.assertEqual(capex_summary(QUESTION, reconciled, corrected), expected)
+        self.assertIsNone(capex_summary(QUESTION, "It is $100 million.", corrected))
+        self.assertIsNone(capex_summary("Who runs R-17?", "Ben.", recalled(FILING, [])))
+
+
+if __name__ == "__main__":
+    unittest.main()

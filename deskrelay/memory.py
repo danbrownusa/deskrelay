@@ -439,6 +439,33 @@ class MemoryGateway:
             seconds=round(time.perf_counter() - started, 2),
         )
 
+    async def forget_dataset(self, dataset: str) -> bool:
+        """Delete ``dataset`` and everything stored in it; False when there was none.
+
+        Used to reseed the demo baseline from inside the process that owns the stores.
+        Holds only that dataset's lock.
+        """
+
+        async def call(cognee: Any) -> bool:
+            if await self._dataset_id(cognee, dataset) is None:
+                return False
+            await cognee.forget(dataset=dataset)
+            return True
+
+        return bool(await self._call(f"forget_dataset({dataset!r})", [dataset], call))
+
+    async def ping(self) -> None:
+        """Cheap health check: Cognee loads and its relational store answers.
+
+        No provider call and no dataset lock, so it stays fast while a write is in
+        flight. Raises ``MemoryOffline`` when Cognee cannot serve.
+        """
+
+        async def call(cognee: Any) -> None:
+            await cognee.datasets.list_datasets()
+
+        await self._call("ping", [], call)
+
     async def close(self) -> None:
         """Let Cognee finish background work before the process exits."""
         if _cognee is None:
