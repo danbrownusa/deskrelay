@@ -1,0 +1,55 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "01M9XWSKHW36Y04BSN5KZYBKX3",
+  "session_id": "98c02f2d-6410-49af-8dfd-98f7fd5dc677",
+  "strategy": "manual-commit",
+  "created_at": "2026-12-15T22:22:29.7973Z",
+  "branch": "feat/security-docs",
+  "checkpoints_count": 1,
+  "save_step_count": 1,
+  "files_touched": [
+    ".github/workflows/ci.yml",
+    ".gitignore",
+    "README.md",
+    "SECURITY.md",
+    "deskrelay/security.py",
+    "docs/security_score.md",
+    "requirements.txt",
+    "tests/test_security.py"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-fable-5-2",
+  "turn_id": "199527a754e0",
+  "compact_transcript_start": 0,
+  "token_usage": {
+    "input_tokens": 14,
+    "cache_creation_tokens": 79608,
+    "cache_read_tokens": 439824,
+    "output_tokens": 24527,
+    "api_call_count": 7
+  },
+  "session_token_usage": {
+    "input_tokens": 14,
+    "cache_creation_tokens": 79608,
+    "cache_read_tokens": 439824,
+    "output_tokens": 24527,
+    "api_call_count": 7
+  },
+  "redaction": {
+    "replacements": 8,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 6,
+      "credentialed_uri": 0,
+      "entropy": 2,
+      "key_context": 0,
+      "provider_token": 2,
+      "shell_stdin": 0
+    }
+  },
+  "session_metrics": {
+    "turn_count": 1
+  }
+}

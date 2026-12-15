@@ -1,0 +1,5 @@
+In ~/deskrelay-sec (branch feat/security-docs), apply these small fixes from a Gemini review, within 6 minutes, editing only files you created on this branch (deskrelay/security.py, tests/test_security.py, SECURITY.md, docs/security_score.md, .github/workflows/ci.yml, README.md, docs/demo_script.md). Do not commit/push, never read .env.
+1) Docs: require_user applies to /api routes except unauthenticated bootstrap endpoints GET /api/health, and GET /api/users and GET /api/models if api_contract.md (~/deskrelay-shared/api_contract.md) shows the UI loads them before choosing a persona. Make SECURITY.md and docs/security_score.md consistent.
+2) CSP: change img-src to 'self' data: (inline SVG icons/favicons) keep everything else self-only; update tests.
+3) ci.yml: run pip-audit against the installed pinned environment (pip-audit --progress-spinner off, keep continue-on-error) instead of -r requirements.txt.
+Then run ~/deskrelay-venv/bin/python -m pytest -q and report pass/fail in one line.
