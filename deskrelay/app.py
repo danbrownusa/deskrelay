@@ -537,12 +537,20 @@ def create_app(gateway: Any = None, store: Store | None = None,
     runtime = Runtime(gateway, store, settings)
 
     @asynccontextmanager
-    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         # Load Cognee before the first request so the first chat is not the slow one.
         warm = asyncio.get_running_loop().create_task(runtime.warm_up())
+        # Likewise fill the EDGAR cache for the picker presets (never blocks start-up).
+        live_data = getattr(application.state, "live", None)
+        edgar_warm = None
+        if live_data is not None:
+            from deskrelay.live import PREWARM_TICKERS
+            edgar_warm = asyncio.get_running_loop().create_task(live_data.prewarm(PREWARM_TICKERS))
         try:
             yield
         finally:
+            if edgar_warm is not None:
+                edgar_warm.cancel()
             # Stop the warm-up and wait until it has stopped before the gateway closes,
             # so nothing is still recalling through a gateway that is being closed.
             warm.cancel()
