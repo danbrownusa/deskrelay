@@ -9,6 +9,7 @@
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Cpath d='M9 9l7 7-7 7M17 9l7 7-7 7' fill='none' stroke='white' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/static/app.css">
   <script src="/static/mock.js" defer></script>
+  <script src="/static/picker.js" defer></script>
   <script src="/static/app.js" defer></script>
 </head>
 <body>
@@ -60,7 +61,20 @@
             <div class="chat-agent-sub" id="sessionLabel">Session —</div>
           </div>
         </div>
-        <div class="chat-company"><span>Voltara Motors</span><span class="ticker">VLTA</span></div>
+        <div class="ticker-picker" id="tickerPicker" data-state="idle">
+          <span class="ticker-picker-status" id="tickerStatus" role="status" aria-live="polite">NVDA</span>
+          <label class="ticker-picker-label" for="tickerInput">Company</label>
+          <input class="ticker-picker-input" id="tickerInput" type="text" list="tickerPresets" value="NVDA" maxlength="6" placeholder="Ticker" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-describedby="tickerStatus">
+          <datalist id="tickerPresets">
+            <option value="AAPL" label="Apple"></option>
+            <option value="MSFT" label="Microsoft"></option>
+            <option value="NVDA" label="NVIDIA"></option>
+            <option value="AMZN" label="Amazon"></option>
+            <option value="GOOGL" label="Alphabet"></option>
+            <option value="TSLA" label="Tesla"></option>
+            <option value="META" label="Meta"></option>
+          </datalist>
+        </div>
       </div>
 
       <div class="messages" id="messages" aria-live="polite"></div>

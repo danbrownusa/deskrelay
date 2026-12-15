@@ -3,7 +3,7 @@
 Run: ``~/deskrelay-venv/bin/uvicorn deskrelay.app:app --port 8000``
 
 The ``X-User`` header names the demo user. ``deskrelay.security.require_user`` checks it
-on every ``/api`` route except the bootstrap ones (health, users, models). Tenant and
+on every ``/api`` route except the bootstrap ones (health, users, models, company). Tenant and
 datasets are derived from that user in ``deskrelay.policy``; nothing the client sends
 selects a dataset. ``session_id``
 is a client conversation id and is never passed to Cognee. All memory access goes
@@ -100,6 +100,8 @@ class ChatBody(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     model: str | None = Field(default=None, max_length=100)
     session_id: str | None = Field(default=None, max_length=128)
+    # Optional: the ticker chosen in the front end's company picker (live SEC data).
+    ticker: str | None = Field(default=None, max_length=16)
 
 
 class RecallBody(BaseModel):
@@ -619,9 +621,35 @@ def create_app(gateway: Any = None, store: Store | None = None,
     # gateway (tests, scripts) has none unless it sets app.state.live itself. Imported
     # here so the feature stays in this one hunk.
     from deskrelay.answer import live_addendum
-    from deskrelay.live import LiveData, live_enabled
+    from deskrelay.live import TICKER_PARAM, LiveData, live_enabled
 
     app.state.live = LiveData() if gateway is None and live_enabled() else None
+    bad_ticker = "ticker: must be 1 to 6 letters, '.' or '-'"
+
+    @app.get("/api/company")
+    async def company(ticker: str = "") -> dict[str, Any]:
+        """Resolve a picked ticker to its SEC registrant, for the company picker.
+
+        Public data, the same for every firm, read from EDGAR's ticker list (cached a
+        day), so like the other bootstrap routes it needs no persona. ``found`` is false
+        for a ticker EDGAR does not list; ``unavailable`` is added when the list could
+        not be read at all, which is not the same as "no such company".
+        """
+        if not TICKER_PARAM.fullmatch(ticker):
+            raise HTTPException(status_code=422, detail=bad_ticker)
+        shown = ticker.upper()
+        source = getattr(app.state, "live", None)
+        if source is None:
+            return {"ticker": shown, "found": False, "unavailable": True}
+        try:
+            found = await source.company(ticker)
+        except Exception as error:  # the reason is a class name; it stays in the log
+            log.warning("Company lookup failed: %s", type(error).__name__)
+            return {"ticker": shown, "found": False, "unavailable": True}
+        if found is None:
+            return {"ticker": shown, "found": False}
+        return {"ticker": found.ticker, "name": found.title, "cik": f"{found.cik:010d}",
+                "found": True}
 
     @app.post("/api/chat")
     async def chat(body: ChatBody,
@@ -630,6 +658,9 @@ def create_app(gateway: Any = None, store: Store | None = None,
         message = body.message.strip()
         if not message:
             raise HTTPException(status_code=422, detail="message: must not be blank")
+        ticker = (body.ticker or "").strip() or None  # blank means no company is picked
+        if ticker is not None and not TICKER_PARAM.fullmatch(ticker):
+            raise HTTPException(status_code=422, detail=bad_ticker)
         names = runtime.chat_models
         requested = (body.model or "").strip() or None  # blank means the default model
         model = requested or (names[0] if names else None)
@@ -642,10 +673,12 @@ def create_app(gateway: Any = None, store: Store | None = None,
 
         async def events() -> AsyncIterator[str]:
             # Live SEC EDGAR facts are looked up beside recall. When the question names
-            # no real public company the lookup returns None, and every event below is
-            # exactly what it was before live data existed.
+            # no real public company and no ticker is picked, the lookup returns None,
+            # and every event below is exactly what it was before live data existed.
+            # A picked ticker counts as named, first, whatever the question says.
+            picked = {"ticker": ticker} if ticker is not None else {}
             live_task = (
-                asyncio.ensure_future(live_source.lookup(message))
+                asyncio.ensure_future(live_source.lookup(message, **picked))
                 if live_source is not None else None
             )
             try:
@@ -675,9 +708,11 @@ def create_app(gateway: Any = None, store: Store | None = None,
                         return
                     started = time.perf_counter()
                     parts: list[str] = []
-                    # Only a question that named a public company adds the live note.
+                    # Only a question that named a public company (in its text or by
+                    # the picked ticker) adds the live note.
                     live_args = (
-                        {"live_note": live_addendum(live.companies, live.failed)}
+                        {"live_note": live_addendum(
+                            live.companies, live.failed, getattr(live, "picked", None))}
                         if live is not None else {}
                     )
                     async for delta in stream_answer(

@@ -33,7 +33,7 @@ from typing import Any, Awaitable, Callable
 log = logging.getLogger("deskrelay.live")
 
 USER_AGENT_ENV = "DESKRELAY_SEC_USER_AGENT"
-DEFAULT_USER_AGENT = "DeskRelay hackathon demo inquestllc@gmail.com"
+DEFAULT_USER_AGENT = "DeskRelay hackathon demo"
 TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 FACTS_URL = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010d}.json"
 SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK{cik:010d}.json"
@@ -179,6 +179,17 @@ _TICKER_TOKEN = re.compile(
 _NAME_TOKEN = re.compile(r"(?<![A-Za-z0-9&'’\-])[A-Z][A-Za-z0-9&]{3,}")
 _WORD = re.compile(r"[A-Za-z][A-Za-z0-9&]*")
 _TICKER_SHAPE = re.compile(r"[A-Z]{1,5}(?:-[A-Z])?")
+# What the API accepts as a picked ticker (the front end's company picker), any case.
+TICKER_PARAM = re.compile(r"[A-Za-z.\-]{1,6}")
+
+
+def normalize_ticker(value: Any) -> str | None:
+    """A picked ticker as EDGAR lists it (``brk.b`` -> ``BRK-B``); None when it is not one."""
+    text = str(value or "").strip()
+    if not TICKER_PARAM.fullmatch(text):
+        return None
+    ticker = text.upper().replace(".", "-")
+    return ticker if _TICKER_SHAPE.fullmatch(ticker) else None
 
 
 @dataclass(frozen=True)
@@ -591,10 +602,15 @@ def build_company_facts(company: Company, facts: Any, submissions: Any, fetched:
 
 @dataclass(frozen=True)
 class LiveResult:
-    """Live facts for one question. ``failed`` holds the tickers EDGAR did not answer for."""
+    """Live facts for one question. ``failed`` holds the tickers EDGAR did not answer for.
+
+    ``picked`` is the ticker chosen in the company picker when it is one of the
+    companies here (fetched or failed), so the answer can treat it as the subject.
+    """
 
     facts: tuple[CompanyFacts, ...] = ()
     failed: tuple[str, ...] = ()
+    picked: str | None = None
 
     @property
     def companies(self) -> list[str]:
@@ -716,16 +732,39 @@ class LiveData:
             log.warning("Live SEC EDGAR fetch for %s failed: %s", company.ticker, _reason(error))
         return None
 
-    async def lookup(self, question: str, *,
+    async def company(self, ticker: str, *,
+                      timeout: float = LOOKUP_TIMEOUT_SECONDS) -> Company | None:
+        """The listed company for a picked ticker; None when EDGAR lists no such ticker.
+
+        Raises ``LiveDataError`` when the ticker list itself cannot be read, so a caller
+        can tell "not found" from "could not look".
+        """
+        chosen = normalize_ticker(ticker)
+        if chosen is None:
+            return None
+        try:
+            index = await asyncio.wait_for(self.tickers(), timeout)
+        except asyncio.TimeoutError:
+            self._fail("tickers", "TimeoutError")
+            raise LiveDataError("TimeoutError") from None
+        return index.by_ticker.get(chosen)
+
+    async def lookup(self, question: str, *, ticker: str | None = None,
                      timeout: float = LOOKUP_TIMEOUT_SECONDS) -> LiveResult | None:
         """Live facts for the companies ``question`` names; None when it names none.
 
+        ``ticker`` is the company chosen in the front end's picker. It counts as named
+        even when the question does not name it ("What was its capex?") and ranks first;
+        the question's own companies follow, ``MAX_COMPANIES`` in all. A ticker EDGAR
+        does not list is ignored.
+
         Never raises. A question with no candidate at all costs no request. When the
-        ticker list itself cannot be read, only a hand alias counts as a named company,
-        and it is reported as failed.
+        ticker list itself cannot be read, only the picked ticker and a hand alias count
+        as a named company, and they are reported as failed.
         """
         try:
-            if not candidates(question):
+            chosen = normalize_ticker(ticker) if ticker else None
+            if chosen is None and not candidates(question):
                 return None
             started = self._clock()
             try:
@@ -734,9 +773,18 @@ class LiveData:
                 log.warning("Live SEC EDGAR ticker list failed: %s", _reason(error))
                 if isinstance(error, asyncio.TimeoutError):
                     self._fail("tickers", "TimeoutError")
-                named = list(dict.fromkeys(ticker for _, ticker in alias_tickers(question)))
-                return LiveResult(failed=tuple(named[:MAX_COMPANIES])) if named else None
+                named = list(dict.fromkeys(
+                    ([chosen] if chosen else [])
+                    + [alias for _, alias in alias_tickers(question)]
+                ))
+                if not named:
+                    return None
+                return LiveResult(failed=tuple(named[:MAX_COMPANIES]), picked=chosen)
             companies = detect_companies(question, index)
+            picked = index.by_ticker.get(chosen) if chosen else None
+            if picked is not None:
+                companies = [picked] + [c for c in companies if c.cik != picked.cik]
+                companies = companies[:MAX_COMPANIES]
             if not companies:
                 return None
             left = max(0.5, timeout - (self._clock() - started))
@@ -747,6 +795,7 @@ class LiveData:
                 facts=tuple(item for item in results if item is not None),
                 failed=tuple(company.ticker for company, item in zip(companies, results)
                              if item is None),
+                picked=picked.ticker if picked is not None else None,
             )
         except Exception as error:  # a fault here must never break the chat
             log.warning("Live SEC EDGAR lookup failed: %s", type(error).__name__)

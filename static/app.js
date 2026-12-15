@@ -871,6 +871,9 @@
     try {
       const payload = { message: message, session_id: state.sessionId };
       if (state.model) payload.model = state.model;
+      // Optional: the company chosen in the header picker (static/picker.js).
+      const ticker = typeof window.deskrelayTicker === 'function' ? window.deskrelayTicker() : '';
+      if (ticker) payload.ticker = ticker;
       const res = await apiFetch('/api/chat', {
         method: 'POST',
         headers: { Accept: 'text/event-stream' },

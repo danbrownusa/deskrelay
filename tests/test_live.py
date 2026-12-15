@@ -584,5 +584,148 @@ class LivePromptTests(unittest.TestCase):
         self.assertEqual(live_addendum([], []), "")
 
 
+# --- the company picker: a picked ticker in the chat body, and GET /api/company ---------
+
+NVDA_CIK = 1045810
+PICKED_QUESTION = "What was its capex last year?"  # names no company at all
+
+
+class PickerEdgar(FakeEdgar):
+    """FakeEdgar that also holds company facts for NVDA, which no question here names."""
+
+    async def __call__(self, url: str):
+        if not (self.fail_all or self.fail_facts):
+            if url == FACTS_URL.format(cik=NVDA_CIK):
+                self.calls.append(url)
+                return {**FACTS, "cik": NVDA_CIK, "entityName": "NVIDIA CORP"}
+            if url == SUBMISSIONS_URL.format(cik=NVDA_CIK):
+                self.calls.append(url)
+                return SUBMISSIONS
+        return await super().__call__(url)
+
+
+class PickerTests(unittest.TestCase):
+    setUp = LiveChatTests.setUp  # the same stub app; only the helpers below differ
+    fake_answer = LiveChatTests.fake_answer
+
+    def use_live(self) -> None:
+        self.edgar = PickerEdgar()
+        self.app.state.live = LiveData(fetch=self.edgar, today=lambda: date(2031, 9, 1))
+
+    def post(self, question: str, who: str = "maya", **extra):
+        return self.client.post("/api/chat", headers={"X-User": who},
+                                json={"message": question, **extra})
+
+    def chat(self, question: str, who: str = "maya", **extra) -> dict[str, dict]:
+        response = self.post(question, who, **extra)
+        self.assertEqual(response.status_code, 200)
+        return dict(events(response.text))
+
+    def test_a_picked_ticker_adds_its_live_card_though_the_question_names_no_company(self) -> None:
+        self.use_live()
+        self.assertEqual(live.candidates(PICKED_QUESTION), [])
+        plain = self.chat(PICKED_QUESTION)  # no ticker: exactly what it was before
+        self.assertFalse(any(card.get("live") for card in plain["evidence"]["cards"]))
+        self.assertNotIn("live", plain["done"])
+        self.assertNotIn("live_note", self.calls[-1])
+        self.assertEqual(self.edgar.calls, [])
+
+        stream = self.chat(PICKED_QUESTION, ticker="NVDA")
+        cards = stream["evidence"]["cards"]
+        self.assertEqual(cards[:-1], plain["evidence"]["cards"])  # memory cards untouched
+        card = cards[-1]
+        self.assertEqual((card["dataset"], card["source"], card["live"]),
+                         ("public_filings", "Live · SEC EDGAR · NVDA", True))
+        self.assertIn("NVIDIA CORP (NVDA)", card["snippet"])
+        self.assertIn("capex $3.20B", card["snippet"])
+        given = self.calls[-1]
+        self.assertIn("Company: NVIDIA CORP (ticker NVDA, CIK 0001045810)",
+                      given["memories"][-1]["context"])
+        self.assertIn("NVDA selected in the company picker", given["live_note"])
+        self.assertEqual(stream["done"]["live"], {"companies": ["NVDA"], "source": "sec_edgar"})
+        # Any letter case is the same ticker, and the same card for another firm's analyst.
+        self.assertEqual(self.chat(PICKED_QUESTION, ticker=" nvda ")["evidence"]["cards"][-1], card)
+        self.assertEqual(self.chat(PICKED_QUESTION, "omar", ticker="NVDA")["evidence"]["cards"][-1],
+                         card)
+        self.assertEqual(self.gateway.remember_calls, [])
+
+    def test_the_picked_ticker_ranks_first_and_two_companies_is_still_the_most(self) -> None:
+        self.use_live()
+        stream = self.chat("Compare it with ZZFX and AAPL capex.", ticker="NVDA")
+        self.assertEqual(stream["done"]["live"]["companies"], ["NVDA", "ZZFX"])
+        self.assertEqual(
+            [card["source"] for card in stream["evidence"]["cards"] if card.get("live")],
+            ["Live · SEC EDGAR · NVDA", "Live · SEC EDGAR · ZZFX"],
+        )
+        self.assertIn("NVDA, ZZFX", self.calls[-1]["live_note"])
+        # Picking the company the question already names does not show it twice.
+        same = self.chat(ZZFX_QUESTION, ticker="ZZFX")
+        self.assertEqual(same["done"]["live"]["companies"], ["ZZFX"])
+        self.assertEqual(len([c for c in same["evidence"]["cards"] if c.get("live")]), 1)
+
+    def test_an_invalid_ticker_is_rejected_and_an_unlisted_or_blank_one_is_ignored(self) -> None:
+        self.use_live()
+        for bad in ("NV DA", "123", "NVDA;", "$NVDA", "TOOLONG", "x" * 40, 7, ["NVDA"]):
+            response = self.post(PICKED_QUESTION, ticker=bad)
+            self.assertEqual(response.status_code, 422, bad)
+            self.assertTrue(response.json()["detail"].startswith("ticker:"), bad)
+        self.assertEqual(self.edgar.calls, [])  # nothing was looked up for any of them
+        self.assertEqual(self.calls, [])
+        for ignored in ("QQQQ", "BRK.BB", "", "  ", None):
+            stream = self.chat(PICKED_QUESTION, ticker=ignored)
+            self.assertFalse(any(c.get("live") for c in stream["evidence"]["cards"]), ignored)
+            self.assertNotIn("live", stream["done"])
+            self.assertNotIn("live_note", self.calls[-1])
+        self.assertEqual(self.edgar.calls, [TICKERS_URL])  # read once, for QQQQ; no facts
+
+    def test_a_picked_ticker_is_reported_unavailable_when_edgar_is_down(self) -> None:
+        self.assertEqual(live.normalize_ticker(" brk.b "), "BRK-B")
+        self.assertEqual(live.normalize_ticker("nvda"), "NVDA")
+        for bad in ("", None, "NV DA", "123", "A.B.C", "BRK.BB", "TOOLONG", "-"):
+            self.assertIsNone(live.normalize_ticker(bad), bad)
+        self.use_live()
+        self.edgar.fail_facts = True
+        with self.assertLogs("deskrelay.live", level="WARNING"):
+            stream = self.chat(PICKED_QUESTION, ticker="NVDA")
+        self.assertEqual(stream["evidence"]["cards"][-1], {
+            "dataset": "public_filings", "source": "Live · SEC EDGAR",
+            "snippet": live.UNAVAILABLE, "live": True, "error": True,
+        })
+        self.assertNotIn("live", stream["done"])
+        self.assertIn("could not be fetched", self.calls[-1]["live_note"])
+        # The ticker list itself down: the picked ticker is still the one reported.
+        down = PickerEdgar()
+        down.fail_all = True
+        with self.assertLogs("deskrelay.live", level="WARNING"):
+            result = run(LiveData(fetch=down, clock=Clock()).lookup(PICKED_QUESTION, ticker="nvda"))
+        self.assertEqual((result.facts, result.failed, result.picked), ((), ("NVDA",), "NVDA"))
+
+    def test_company_lookup_says_found_or_not_and_needs_no_persona(self) -> None:
+        # An app with no live source cannot look, and says that rather than "not found".
+        self.assertEqual(self.client.get("/api/company", params={"ticker": "NVDA"}).json(),
+                         {"ticker": "NVDA", "found": False, "unavailable": True})
+        self.use_live()
+        found = {"ticker": "NVDA", "name": "NVIDIA CORP", "cik": "0001045810", "found": True}
+        for typed, headers in (("NVDA", {}), ("nvda", {}), ("NVDA", {"X-User": "omar"})):
+            response = self.client.get("/api/company", params={"ticker": typed}, headers=headers)
+            self.assertEqual((response.status_code, response.json()), (200, found))
+        self.assertEqual(self.client.get("/api/company", params={"ticker": "QQQQ"}).json(),
+                         {"ticker": "QQQQ", "found": False})
+        self.assertEqual(self.edgar.calls, [TICKERS_URL])  # one list read, no company facts
+        for bad in ("", "NV DA", "123", "TOOLONG", "NVDA;", "../x"):
+            response = self.client.get("/api/company", params={"ticker": bad})
+            self.assertEqual(response.status_code, 422, bad)
+            self.assertTrue(response.json()["detail"].startswith("ticker:"), bad)
+        self.assertEqual(self.client.get("/api/company").status_code, 422)
+        # EDGAR unreachable: found is false, flagged unavailable, and no detail leaks.
+        self.use_live()
+        self.edgar.fail_all = True
+        with self.assertLogs("deskrelay", level="WARNING") as logs:
+            down = self.client.get("/api/company", params={"ticker": "NVDA"})
+        self.assertEqual((down.status_code, down.json()),
+                         (200, {"ticker": "NVDA", "found": False, "unavailable": True}))
+        self.assertNotIn("secret detail", down.text + " ".join(logs.output))
+
+
 if __name__ == "__main__":
     unittest.main()
