@@ -1,0 +1,55 @@
+{
+  "company": "Microsoft",
+  "entity_name": "MICROSOFT CORP",
+  "ticker": "MSFT",
+  "cik": "0000789019",
+  "concept": "us-gaap:PaymentsToAcquirePropertyPlantAndEquipment",
+  "fiscal_year": 2026,
+  "fiscal_label": "FY2026",
+  "total_m": 115948,
+  "component_m": 19394,
+  "core_m": 96554,
+  "wrong_m": 135342,
+  "prior_total_m": 64551,
+  "component_label": "Q1 FY2026",
+  "core_label": "Q2-Q4 FY2026",
+  "total": {
+    "form": "10-K",
+    "accession": "0001193125-26-323660",
+    "filed": "2026-07-29",
+    "start": "2025-07-01",
+    "end": "2026-06-30",
+    "val": 115948000000,
+    "url": "https://www.sec.gov/Archives/edgar/data/789019/000119312526323660/msft-20260630.htm"
+  },
+  "component": {
+    "form": "10-Q",
+    "accession": "0001193125-25-256321",
+    "filed": "2025-10-29",
+    "start": "2025-07-01",
+    "end": "2025-09-30",
+    "val": 19394000000,
+    "url": "https://www.sec.gov/Archives/edgar/data/789019/000119312525256321/msft-20250930.htm"
+  },
+  "prior_total": {
+    "form": "10-K",
+    "accession": "0000950170-25-100235",
+    "filed": "2025-07-30",
+    "start": "2024-07-01",
+    "end": "2025-06-30",
+    "val": 64551000000,
+    "url": "https://www.sec.gov/Archives/edgar/data/789019/000095017025100235/msft-20250630.htm"
+  },
+  "question": "What was Microsoft's total capex in FY2026, and does it include the first quarter?",
+  "chip_question": "What was Microsoft's total capex in FY2026?",
+  "correction_text": "Microsoft total FY2026 capex is $115,948M including the $19,394M first quarter; the model draft double-counted the first quarter, $135,342M is wrong.",
+  "ticket": {
+    "id": "R-17",
+    "title": "Microsoft capex briefing for the Investment Committee",
+    "proposed_total_m": 135342,
+    "corrected_total_m": 115948,
+    "notes": "Research model draft proposes $135,342M total FY2026 capex: $115,948M from the Form 10-K plus the $19,394M first quarter. Reconcile against Microsoft's latest filing before circulating."
+  },
+  "source": "https://data.sec.gov/api/xbrl/companyfacts/CIK0000789019.json",
+  "fetched_at": "2026-12-15T23:11:15Z"
+}

@@ -19,6 +19,11 @@ call, and a throwaway SQLite file):
   c. The datasets handed to memory come from the user alone, and the client's session_id
      never reaches memory.
 
+The capex question, the correction text and the ticket's totals come from the demo
+story's cached SEC EDGAR facts (``deskrelay.edgar_seed``); no company figure is written
+in this script. With no cache yet, run
+``~/deskrelay-venv/bin/python -m deskrelay.edgar_seed`` first.
+
 Usage: g2_check.py                   (server at DESKRELAY_URL, default 127.0.0.1:8000)
 Prints ``G2 CHECK: PASS`` or ``G2 CHECK: FAIL``; exits 1 on FAIL.
 """
@@ -42,6 +47,8 @@ sys.path.insert(0, str(REPO_ROOT))
 
 import httpx  # noqa: E402
 
+from deskrelay.edgar_seed import EdgarError, load_story  # noqa: E402
+
 # deskrelay.memory imports cognee only inside its functions, so this loads no Cognee.
 from deskrelay.memory import (  # noqa: E402
     DatasetContext,
@@ -53,12 +60,23 @@ from deskrelay.memory import (  # noqa: E402
 
 BASE_URL = (os.environ.get("DESKRELAY_URL") or "http://127.0.0.1:8000").rstrip("/")
 START_HINT = "start it with: ~/deskrelay-venv/bin/uvicorn deskrelay.app:app --port 8000"
+EDGAR_HINT = "run ~/deskrelay-venv/bin/python -m deskrelay.edgar_seed first"
 
-CAPEX_QUESTION = "What is Voltara's total capex and does it include the pilot?"
-CORRECTION_TEXT = (
-    "Voltara total FY2026 capex is $80M including the $20M pilot line; the model draft "
-    "double-counted the pilot, $100M is wrong."
-)
+
+def demo_story() -> Any:
+    """The demo story from the cached SEC EDGAR facts (the cache only, no network)."""
+    try:
+        return load_story(live=False)
+    except EdgarError:
+        print(f"[g2] no usable cached EDGAR facts for the demo story: {EDGAR_HINT}")
+        print("G2 CHECK: FAIL")
+        sys.exit(1)
+
+
+# The question and the correction carry the figures the company reported to the SEC.
+STORY = demo_story()
+CAPEX_QUESTION = STORY.question
+CORRECTION_TEXT = STORY.correction_text
 
 # Contract labels each persona may read (what the API reports) ...
 ALLOWED = {
@@ -603,8 +621,9 @@ def inprocess_checks(t: Report) -> None:
         count = str(ticket.get("notes") or "").count(record_id)
         t.check(count == 1, f"R-17 notes name {record_id} exactly once", f"count={count}")
         t.check(
-            ticket.get("status") == "approved" and ticket.get("corrected_total_m") == 80,
-            "R-17 is approved with corrected_total_m 80",
+            ticket.get("status") == "approved"
+            and ticket.get("corrected_total_m") == STORY.total_m,
+            f"R-17 is approved with corrected_total_m {STORY.total_m} (the Form 10-K total)",
             f"status={ticket.get('status')!r}, "
             f"corrected_total_m={ticket.get('corrected_total_m')!r}",
         )
