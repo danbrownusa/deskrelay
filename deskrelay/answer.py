@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import Any, Sequence
 
 from deskrelay.config import Settings
+from deskrelay.followups import MARKER as FOLLOWUP_MARKER
 from deskrelay.memory import RecallResult
 from deskrelay.policy import dataset_label
 from deskrelay.security import redact_secrets, wrap_memories_as_data
@@ -48,9 +49,37 @@ ANSWER_PROMPT = (
     "3. Otherwise answer from the public filing and say what its figure includes, then "
     "add anything the firm's card says that bears on the question.\n"
     "State the specific figures, names and dates the context gives. If the context does "
-    "not contain the answer, say that memory does not state it; never guess. At most "
-    "three sentences, plain text, no markdown."
+    "not contain the answer, say that memory does not state it; never guess.\n"
+    "Write the answer as short analysis in plain markdown, about 120 words at most:\n"
+    "- Line 1: the headline figure in bold, alone on its line, in the shape "
+    "**<what it measures and its period>: <figure>**. It is the figure the step above "
+    "selects. When the context holds no figure for the question, the bold line says so.\n"
+    "- Then 2 to 4 short bullets, each on its own line starting with '- ': the driver "
+    "(what the figure includes or what moved it), a comparison or trend (a prior period, "
+    "the public filing beside the firm's figure, or what a correction replaced), and a "
+    "caveat (a scope difference, something the context does not state, or a review still "
+    "open). The bullets carry everything the step above requires, such as a correction's "
+    "record_id and review code or the draft's arithmetic.\n"
+    "- Last line: 'Source:' then the filing form and fiscal period the figure comes "
+    "from, or the memory card it comes from when the context names no filing.\n"
+    "Use only **bold** and '- ' bullets: no headings, tables, links or other markdown."
 )
+# Added to the system prompt of a streamed answer. deskrelay.followups strips the line
+# from the visible stream and checks every question against the evidence.
+FOLLOWUP_NOTE = (
+    "After the answer, add one final line that starts with " + FOLLOWUP_MARKER + " "
+    "followed by a JSON array of exactly 3 short follow-up questions this analyst could "
+    'ask next, in the shape ' + FOLLOWUP_MARKER + ' ["...?", "...?", "...?"]. Each is one '
+    "question of at most 100 characters, specific to the company and to line items and "
+    "fiscal periods the context actually holds (a trend across the periods given, one "
+    "line item against another, the latest 10-Q against the fiscal year). When the "
+    "context shows an approved correction or the firm's own working figure, one question "
+    "builds on it. Do not repeat or rephrase the question just asked or any question "
+    "listed under 'Already asked this session'. Use no number or year that does not "
+    "appear in the context, no URLs and no markdown. That line is read by software and "
+    "is not shown: write nothing after it and never mention it in the answer."
+)
+ASKED_LINE = "Already asked this session"
 NO_MEMORY_ANSWER = "Memory holds nothing about this question."
 ANSWER_TIMEOUT_SECONDS = 60
 # One memory card is one dataset's whole graph context, so its cut-off is well above
@@ -66,12 +95,16 @@ LIVE_NOTE = (
     "'Live SEC EDGAR data fetched <date>'. They carry figures fetched just now from SEC "
     "EDGAR XBRL filings for {companies}, a real public company named in the question. For "
     "a question about such a company, answer from those live EDGAR figures: give each "
-    "figure with its fiscal period end date, say whether it covers a fiscal year, a "
-    "quarter or a year to date, and cite the filing link the card gives. When the card "
+    "figure with its fiscal period end date and say whether it covers a fiscal year, a "
+    "quarter or a year to date. When the card "
     "says a figure is not reported in EDGAR XBRL, say exactly that; never guess, estimate "
     "or supply a number from your own knowledge. Steps 1 and 2 still govern anything the "
-    "firm's own memory says about the same company. A live-data answer may run to five "
-    "short sentences."
+    "firm's own memory says about the same company. A live-data answer keeps the same "
+    "format: the bold headline is the live figure asked about with its fiscal period, "
+    "the bullets use only figures the card gives (for the comparison, the card's other "
+    "period or a related line item), and the last line reads 'Source:' with the filing "
+    "form (10-K or 10-Q), its filing date and the fiscal period end date. The evidence "
+    "panel already shows the filing links, so do not paste URLs."
 )
 LIVE_UNAVAILABLE_NOTE = (
     "Live SEC EDGAR data was requested for {companies} but could not be fetched right now "
@@ -123,7 +156,8 @@ def memory_cards(recall: RecallResult) -> list[dict[str, str]]:
 
 def _messages(
     question: str, memories: Any, corrections: Sequence[str] | None = None,
-    live_note: str | None = None,
+    live_note: str | None = None, *, followups: bool = False,
+    asked: Sequence[str] | None = None,
 ) -> list[dict[str, str]]:
     """The chat messages for ``question`` over ``memories`` (a list of memory cards).
 
@@ -132,14 +166,21 @@ def _messages(
     returned; only well-formed ids are stated, on a line of the server's own.
     ``live_note`` (see ``live_addendum``) is appended to the system prompt when live
     SEC EDGAR cards were looked up; the live cards themselves are fenced like the rest.
+    ``followups`` adds ``FOLLOWUP_NOTE``, and ``asked`` lists the questions this session
+    already asked so the suggested follow-ups do not repeat them.
     """
     parts = [f"Question: {question}"]
     if corrections is not None:
         records = [record for record in corrections if _RECORD_ID.fullmatch(str(record))]
         parts.append(f"{CORRECTIONS_LINE}: {', '.join(records) or 'none'}")
+    if followups and asked:
+        listed = "\n".join(f"- {' '.join(str(item).split())[:300]}" for item in asked)
+        parts.append(f"{ASKED_LINE}:\n{listed}")
     fenced = wrap_memories_as_data(memories, max_chars_per_memory=MEMORY_CARD_CHARS)
     parts.append(f"Memory context:\n\n{fenced}")
     system = f"{ANSWER_PROMPT}\n{live_note}" if live_note else ANSWER_PROMPT
+    if followups:
+        system = f"{system}\n{FOLLOWUP_NOTE}"
     return [
         {"role": "system", "content": system},
         {"role": "user", "content": "\n\n".join(parts)},
@@ -168,12 +209,17 @@ async def stream_answer(
     *,
     corrections: Sequence[str] | None = None,
     live_note: str | None = None,
+    asked: Sequence[str] | None = None,
 ):
     """Yield the answer to ``question`` from ``memories`` as text deltas.
 
     ``memories`` is the list of memory cards recall returned (dicts with ``dataset`` and
     ``context``). The caller decides what to do when memory is empty or offline; this
     is only called with memories. Raises ``AnswerError`` (redacted) when the model fails.
+
+    The same call asks for three follow-up questions on a final ``@@FOLLOWUPS@@`` line
+    (see ``FOLLOWUP_NOTE``), so the deltas end with that line; the caller splits it off
+    with ``deskrelay.followups.FollowupSplitter`` before anything is shown.
     """
     chat_model = model or settings.chat_model
 
@@ -184,7 +230,8 @@ async def stream_answer(
     try:
         response = await litellm.acompletion(
             model=chat_model,
-            messages=_messages(question, memories, corrections, live_note),
+            messages=_messages(question, memories, corrections, live_note,
+                               followups=True, asked=asked),
             temperature=0,
             timeout=ANSWER_TIMEOUT_SECONDS,
             drop_params=True,

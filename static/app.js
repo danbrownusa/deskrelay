@@ -54,6 +54,7 @@
     user: FALLBACK_USERS[0],
     model: '',
     sessionId: '',
+    asked: [],
     streaming: false,
     abort: null,
     runId: 0,
@@ -691,6 +692,9 @@
     $.chips.querySelectorAll('.chip').forEach(function (chip) {
       chip.disabled = state.streaming;
     });
+    $.messages.querySelectorAll('.followup').forEach(function (button) {
+      button.disabled = state.streaming;
+    });
   }
 
   function appendUserMessage(text) {
@@ -731,7 +735,8 @@
       el('span'), el('span'), el('span'));
     const body = el('div', { class: 'md' });
     const foot = el('div', { class: 'msg-foot' });
-    const main = el('div', { class: 'msg-main' }, el('div', { class: 'msg-name', text: 'Research Agent' }), typing, body, foot);
+    const followups = el('div', { class: 'followups', role: 'group', 'aria-label': 'Suggested follow-up questions' });
+    const main = el('div', { class: 'msg-main' }, el('div', { class: 'msg-name', text: 'Research Agent' }), typing, body, foot, followups);
     $.messages.appendChild(
       el('div', { class: 'msg msg-agent' }, el('span', { class: 'tile tile-blue' }, icon('spark', 'icon-fill')), main)
     );
@@ -758,6 +763,18 @@
 
     return {
       setEvidence: function (value) { evidence = value; },
+      /** Up to three follow-up questions as chips under the answer; a click sends the question. */
+      setFollowups: function (items) {
+        const questions = (Array.isArray(items) ? items : [])
+          .filter(function (item) { return typeof item === 'string' && item.trim(); })
+          .slice(0, 3);
+        followups.replaceChildren.apply(followups, questions.map(function (question) {
+          const button = el('button', { class: 'followup', type: 'button', text: question.trim() });
+          button.disabled = state.streaming;
+          return button;
+        }));
+        scrollToBottom(false);
+      },
       update: function (text) {
         latest = text;
         typing.hidden = true;
@@ -880,6 +897,7 @@
 
     let answer = '';
     let settled = false;
+    let suggested = null;
     function live() {
       return runId === state.runId;
     }
@@ -887,6 +905,10 @@
     try {
       const payload = { message: message, session_id: state.sessionId };
       if (state.model) payload.model = state.model;
+      // Recent questions of this session, so the suggested follow-ups do not repeat them.
+      if (state.asked.length) payload.asked = state.asked.slice(-8);
+      state.asked.push(message.slice(0, 300));
+      if (state.asked.length > 8) state.asked.shift();
       // Optional: the company chosen in the header picker (static/picker.js).
       const ticker = typeof window.deskrelayTicker === 'function' ? window.deskrelayTicker() : '';
       if (ticker) payload.ticker = ticker;
@@ -910,10 +932,13 @@
             answer += data.t;
             view.update(answer);
           }
+        } else if (event === 'followups') {
+          if (Array.isArray(data.items)) suggested = data.items;
         } else if (event === 'done') {
           if (typeof data.answer === 'string' && data.answer) answer = data.answer;
           settled = true;
           view.finish(answer, data.timing);
+          view.setFollowups(Array.isArray(data.followups) ? data.followups : suggested);
           if (data.capex) setCapex(data.capex);
           return true;
         } else if (event === 'error') {
@@ -946,6 +971,7 @@
     state.streaming = false;
     state.runId += 1;
     state.sessionId = newSessionId();
+    state.asked = [];
     state.capex = null;
     $.sessionLabel.textContent = 'Session ' + state.sessionId.slice(0, 8);
     $.messages.replaceChildren(buildWelcome());
@@ -1274,6 +1300,10 @@
     $.chips.addEventListener('click', function (event) {
       const chip = event.target.closest('[data-prompt]');
       if (chip && !chip.disabled) sendMessage(chip.getAttribute('data-prompt'));
+    });
+    $.messages.addEventListener('click', function (event) {
+      const button = event.target.closest('.followup');
+      if (button && !button.disabled) sendMessage(button.textContent);
     });
     $.composer.addEventListener('submit', function (event) {
       event.preventDefault();
