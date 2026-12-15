@@ -1,0 +1,27 @@
+DeskRelay backend INTEGRATION run. HARD limit: finish within 12 minutes. Main (security + docs + UI) was just merged into this branch. Do NOT git commit/push. Never print/cat .env. Before running anything: unset OPENAI_API_KEY ANTHROPIC_API_KEY. Do not edit README.md or static/ unless step 5 finds a breaking bug (then the minimal fix).
+1. deskrelay/app.py: replace the ImportError-guarded hook with a direct install_security(app) call from deskrelay/security.py (read its signature). Add Depends(require_user) to all /api routes except /api/health, /api/users, /api/models; use the DemoUser it returns as the identity (still deriving datasets server-side). Keep the contract shapes unchanged.
+2. deskrelay/answer.py: pass the individual memory cards through security.wrap_memories_as_data before they reach the model.
+3. Evidence cards: dataset label for private memory must be exactly "<user>_private" (e.g. maya_private) everywhere in API output, per docs/api_contract.md.
+4. Re-seed and run on port 8010 (8000 is taken): ~/deskrelay-venv/bin/uvicorn deskrelay.app:app --port 8010 in background, DESKRELAY_URL=http://127.0.0.1:8010, then scripts/seed.py, scripts/isolation_check.py, scripts/g2_check.py, scripts/e2e_api.py, and the unit tests. Fix until all PASS.
+5. With the server up, fetch / and /static assets and confirm index.html, app.js, app.css load (200) and that the CSP header (self-only) is compatible: no inline <script> or style= / <style> in static/. Report any violations.
+6. Stop the server. End with: PASS/FAIL per script, e2e Maya approve->remembered->Omar time, any CSP issues.
+
+---
+
+<task-notification>
+<task-id>b42uoy3bq</task-id>
+<tool-use-id>toolu_01RSPupyse7FKhCYtvR3Acj6</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-brown-deskrelay/8c27e840-4d5c-45b2-aebe-5ed443f7af2d/tasks/b42uoy3bq.output</output-file>
+<status>completed</status>
+<summary>Background command "Run seed, isolation, g2 and e2e checks in order against the server" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>bp2urve3x</task-id>
+<tool-use-id>toolu_01CzG2Jf5gPxbKh1tvDyEiGt</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-brown-deskrelay/8c27e840-4d5c-45b2-aebe-5ed443f7af2d/tasks/bp2urve3x.output</output-file>
+<status>failed</status>
+<summary>Background command "Start the DeskRelay server on port 8010" failed with exit code 144</summary>
+</task-notification>
