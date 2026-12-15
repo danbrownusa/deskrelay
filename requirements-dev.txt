@@ -1,0 +1,6 @@
+# Development and CI tools, pinned. Install on top of the runtime set:
+#   pip install -r requirements.txt -r requirements-dev.txt -c constraints.txt
+pytest==9.2.0
+pip-audit==2.10.1
+# fastapi's TestClient (tests/test_security.py) needs httpx. cognee installs this version.
+httpx==0.29.0

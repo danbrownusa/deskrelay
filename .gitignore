@@ -1,20 +1,63 @@
-# secrets
+# secrets (the negation for .env.example must stay last in this block)
 .env
+.env*
 .env.*
 !.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.keystore
+id_rsa*
+id_ed25519*
+keys/
+secrets/
+credentials.json
+secrets.json
+.netrc
+.pypirc
 # python
 .venv/
 venv/
 __pycache__/
 *.pyc
+*.py[cod]
+*.egg-info/
+build/
+dist/
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+# coverage
+.coverage
+.coverage.*
+coverage/
+coverage.xml
+htmlcov/
 # cognee / app data
 .cognee_system/
 .data_storage/
 .cognee/
+.cognee_data/
+.cognee_cache/
 cognee_data/
+cognee_system/
 data_store/
 *.sqlite
+*.sqlite3
+*.sqlite-journal
 *.db
+*.db-wal
+*.db-shm
 logs/
+*.log
+# security scanners (the Snyk app-security-score sandbox builds .snyk-venv in the repo)
+.snyk-venv/
+.dccache
+# editors and OS
+.idea/
+.vscode/
+*.swp
+node_modules/
 .DS_Store

@@ -1,0 +1,15 @@
+# Snyk Code ignore file (gitignore syntax). Keeps third-party and generated files out
+# of the first-party code scan. No first-party source is excluded: deskrelay/, scripts/,
+# static/ and tests/ are all scanned.
+.snyk-venv/
+.venv/
+venv/
+node_modules/
+__pycache__/
+data_store/
+.cognee_system/
+.data_storage/
+.cognee/
+cognee_data/
+logs/
+htmlcov/
