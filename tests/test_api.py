@@ -254,7 +254,9 @@ class ApiTests(unittest.TestCase):
         ).json()["record_id"]
         failed = self.settled(record_id)
         self.assertEqual(failed["status"], "failed")
-        self.assertIn("error", failed)
+        # A fixed message, never the gateway's exception text ("stub offline").
+        self.assertEqual(failed["error"], "Memory write failed.")
+        self.assertNotIn("stub offline", json.dumps(failed))
 
         for _ in range(2):  # still failing: the ticket action must not be applied again
             retry = self.client.post(
@@ -262,9 +264,11 @@ class ApiTests(unittest.TestCase):
             )
             self.assertEqual(retry.status_code, 202)
             self.assertEqual(self.settled(record_id)["status"], "failed")
+        # Nothing was remembered, so the ticket has not been acted on at all.
         ticket = self.client.get("/api/tickets/R-17", headers=self.as_user("ben")).json()
-        self.assertEqual((ticket["status"], ticket["corrected_total_m"]), ("approved", 80))
-        self.assertEqual(ticket["notes"].count(record_id), 1)
+        self.assertEqual(ticket["status"], "open")
+        self.assertNotIn("corrected_total_m", ticket)
+        self.assertEqual(ticket["notes"].count(record_id), 0)
 
         self.gateway.fail_remember = False
         self.client.post(f"/api/corrections/{record_id}/retry", headers=self.as_user("maya"))
@@ -274,7 +278,9 @@ class ApiTests(unittest.TestCase):
         writes = [call for call in self.gateway.remember_calls if not self.gateway.fail_remember]
         self.assertEqual(len(self.gateway.memory["northstar_brain"]), 2)  # draft + one correction
         self.assertEqual(len(writes), 4)  # three failed attempts and the one that stored it
+        # Remembered and verified: now, and only once, the ticket is approved.
         ticket = self.client.get("/api/tickets/R-17", headers=self.as_user("ben")).json()
+        self.assertEqual((ticket["status"], ticket["corrected_total_m"]), ("approved", 80))
         self.assertEqual(ticket["notes"].count(record_id), 1)
 
     def test_a_write_that_cannot_be_recalled_is_failed_not_remembered(self) -> None:
@@ -288,6 +294,49 @@ class ApiTests(unittest.TestCase):
         # The write is recorded as done, so the retry verifies again without writing twice.
         self.assertEqual(len(self.gateway.remember_calls), 1)
         self.assertEqual(self.settled(record_id)["status"], "failed")
+        # Written but never verified: R-17 is not approved.
+        ticket = self.client.get("/api/tickets/R-17", headers=self.as_user("maya")).json()
+        self.assertEqual(ticket["status"], "open")
+
+    def test_a_model_failure_reaches_the_client_as_a_fixed_message(self) -> None:
+        async def failing(question, memories, settings, model=None, corrections=None):
+            if False:
+                yield ""
+            raise app_module.AnswerError(
+                "test-model could not answer: RuntimeError: boom sk-test-0123456789abcdef"
+            )
+
+        with mock.patch.object(app_module, "stream_answer", failing):
+            stream = self.chat("maya")
+        errors = [data for name, data in stream if name == "error"]
+        self.assertEqual(errors, [{"message": "Answer model unavailable."}])
+        self.assertNotIn("boom", json.dumps(stream))
+
+    def test_reset_needs_the_confirm_header_and_refuses_relayed_requests(self) -> None:
+        unconfirmed = self.client.post("/api/admin/reset", headers=self.as_user("maya"))
+        self.assertEqual(unconfirmed.status_code, 403)
+        for proxy_header in ("X-Forwarded-For", "Forwarded", "X-Real-IP"):
+            relayed = self.client.post(
+                "/api/admin/reset",
+                headers={
+                    **self.as_user("maya"), "X-Confirm-Reset": "yes",
+                    proxy_header: "for=203.0.113.9",
+                },
+            )
+            self.assertEqual((proxy_header, relayed.status_code), (proxy_header, 403))
+            self.assertIsInstance(relayed.json()["detail"], str)
+
+    def test_corrections_are_refused_while_a_reset_holds_the_lock(self) -> None:
+        runtime = self.client.app.state.runtime
+        with mock.patch.object(runtime.reset_lock, "locked", return_value=True):
+            created = self.client.post(
+                "/api/corrections", headers=self.as_user("maya"), json=CORRECTION
+            )
+            retried = self.client.post(
+                "/api/corrections/COR-00000000/retry", headers=self.as_user("maya")
+            )
+        self.assertEqual((created.status_code, retried.status_code), (409, 409))
+        self.assertEqual(self.gateway.remember_calls, [])
 
     def test_private_correction_goes_to_the_private_dataset_and_leaves_the_ticket_alone(
         self,
@@ -324,11 +373,16 @@ class ApiTests(unittest.TestCase):
             with TestClient(app) as client:
                 self.assertIn("DeskRelay", client.get("/").text)
                 self.assertEqual(client.get("/static/app.js").status_code, 200)
-                self.assertEqual(client.get("/app.js").status_code, 200)
+                # Assets live under /static only: nothing is mounted at the root.
+                self.assertEqual(client.get("/app.js").status_code, 404)
                 self.assertEqual(len(client.get("/api/users").json()), 3)
                 missing = client.get("/api/nope")
                 self.assertEqual(missing.status_code, 404)
                 self.assertIn("detail", missing.json())
+                # An unknown method on an /api path is the router's JSON 405.
+                wrong_method = client.delete("/api/users")
+                self.assertEqual(wrong_method.status_code, 405)
+                self.assertIn("detail", wrong_method.json())
 
     # -- capex summary -----------------------------------------------------------------
 

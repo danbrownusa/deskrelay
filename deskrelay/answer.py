@@ -21,7 +21,7 @@ from typing import Any, Sequence
 from deskrelay.config import Settings
 from deskrelay.memory import RecallResult
 from deskrelay.policy import dataset_label
-from deskrelay.security import wrap_memories_as_data
+from deskrelay.security import redact_secrets, wrap_memories_as_data
 
 ANSWER_PROMPT = (
     "You are DeskRelay's Research Agent. You answer an equity research analyst's question "
@@ -137,6 +137,20 @@ def _messages(
     ]
 
 
+def _failure_reason(settings: Any, error: BaseException) -> str:
+    """The error as one redacted line, for the server log. It is never sent to a client.
+
+    The configured key values are masked when ``settings`` can name them. Then
+    ``redact_secrets``, which needs no settings, masks secret-named environment values,
+    anything shaped like a provider key and bearer tokens.
+    """
+    text = f"{type(error).__name__}: {error}"
+    redact = getattr(settings, "redact", None)
+    if callable(redact):
+        text = redact(text)
+    return redact_secrets(text)
+
+
 async def stream_answer(
     question: str,
     memories: Any,
@@ -175,14 +189,18 @@ async def stream_answer(
                 produced = True
                 yield text
     except Exception as error:
-        reason = settings.redact(f"{type(error).__name__}: {error}")
+        reason = _failure_reason(settings, error)
         raise AnswerError(f"{chat_model} could not answer: {reason}") from error
     if not produced:
         raise AnswerError(f"{chat_model} returned an empty answer.")
 
 
 class AnswerError(RuntimeError):
-    """The chat model could not answer. The message is redacted and safe to show."""
+    """The chat model could not answer.
+
+    The message is redacted and meant for the server log. The API sends clients a fixed
+    message instead, because a provider's error text can describe the deployment.
+    """
 
 
 @dataclass(frozen=True)
@@ -218,7 +236,7 @@ async def answer_from_memory(
         )
         text = (response.choices[0].message.content or "").strip()
     except Exception as error:
-        reason = settings.redact(f"{type(error).__name__}: {error}")
+        reason = _failure_reason(settings, error)
         raise AnswerError(f"{chat_model} could not answer: {reason}") from error
     if not text:
         raise AnswerError(f"{chat_model} returned an empty answer.")

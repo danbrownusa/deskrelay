@@ -11,7 +11,11 @@ through ``MemoryGateway``; this module never imports cognee.
 
 Additions to the contract: ``POST /api/recall`` (the caller's raw scoped recall),
 ``GET /api/corrections`` (the caller's visible corrections) and the loopback-only
-``POST /api/admin/reset`` (wipe and reseed the demo baseline).
+``POST /api/admin/reset`` (wipe and reseed the demo baseline; it needs the
+``X-Confirm-Reset: yes`` header and refuses a request that a proxy relayed).
+
+A failure reaches a client as a fixed message. The exception text goes to the server
+log, redacted, and nowhere else.
 """
 
 from __future__ import annotations
@@ -31,7 +35,7 @@ from typing import Any, AsyncIterator, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -39,10 +43,10 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from deskrelay.answer import NO_MEMORY_ANSWER, AnswerError, stream_answer
 from deskrelay.config import DEFAULT_DATA_DIR, REPO_ROOT, ConfigError, Settings, load_settings
 from deskrelay.memory import FOUND, MemoryGateway, MemoryGatewayError
-from deskrelay.policy import SHARING_ORG, USERS, User, dataset_label, public_text, visible_to
-from deskrelay.security import DemoUser, install_security, require_user
+from deskrelay.policy import SHARING_ORG, USERS, User, dataset_label, visible_to
+from deskrelay.security import DemoUser, install_security, redact_secrets, require_user
 from deskrelay.seed import SEEDED_DATASETS, reseed
-from deskrelay.store import COMMITTED, FAILED, INDEXING, MEMORY_WRITTEN, PENDING, REMEMBERED, Store
+from deskrelay.store import FAILED, INDEXING, MEMORY_WRITTEN, REMEMBERED, Store
 
 log = logging.getLogger("deskrelay.app")
 
@@ -58,6 +62,24 @@ HEALTH_TTL_SECONDS = 3.0
 HEALTH_TIMEOUT_SECONDS = 20.0
 VERIFY_ATTEMPTS = 3
 MAX_CARDS = 8
+WARM_STOP_TIMEOUT_SECONDS = 10.0
+
+# What a client is told when something fails. Exception text is logged (redacted) on
+# the server; only these fixed messages are stored on a correction or sent out.
+ANSWER_UNAVAILABLE = "Answer model unavailable."
+MEMORY_WRITE_FAILED = "Memory write failed."
+NOT_VERIFIED = (
+    "The correction was written, but a verification recall did not return it. "
+    "Retry to verify again."
+)
+NOT_REMEMBERED = "The correction could not be remembered."
+RESET_FAILED = "Reset failed."
+RESET_IN_PROGRESS = "A reset is in progress. Try again when it has finished."
+_PUBLIC_ERRORS = frozenset({MEMORY_WRITE_FAILED, NOT_VERIFIED, NOT_REMEMBERED})
+
+CONFIRM_RESET_HEADER = "X-Confirm-Reset"
+# A request carrying one of these was relayed by a proxy.
+_PROXY_HEADERS = ("x-forwarded-for", "forwarded", "x-real-ip")
 
 _RECORD_ID = re.compile(r"\bCOR-[0-9A-F]{8}\b")
 _NODE_BLOCK = re.compile(r"__node_content_start__\n(.*?)\n__node_content_end__", re.S)
@@ -271,8 +293,20 @@ class Runtime:
         return tuple(settings.chat_models) if settings else ()
 
     def redact(self, text: str) -> str:
-        settings = self.settings
-        return settings.redact(text) if settings else text
+        """``text`` with key values masked, whether or not the settings could be loaded.
+
+        The configured key values go first, when there are settings to name them. Then
+        ``redact_secrets``, which needs no settings: it masks secret-named environment
+        values, anything shaped like a provider key and bearer tokens.
+        """
+        cleaned = str(text)
+        try:
+            settings = self.settings
+        except Exception:  # redaction must never depend on configuration loading
+            settings = None
+        if settings is not None:
+            cleaned = settings.redact(cleaned)
+        return redact_secrets(cleaned)
 
     # -- memory ------------------------------------------------------------------
 
@@ -368,37 +402,43 @@ class Runtime:
             await asyncio.gather(*tasks, return_exceptions=True)
 
     async def _index(self, record_id: str) -> None:
-        """Ticket action (once), then memory write (once), then a verifying recall.
+        """Memory write (once), a verifying recall, then the ticket action (once).
 
-        ``remembered`` is set only after a recall returns the record id. Each step
-        records that it happened, so a retry resumes where the last run stopped.
+        The ticket is acted on only after memory holds the correction and a recall has
+        returned its record id, immediately before ``remembered`` is set: a correction
+        that fails never approves R-17. Each step records that it happened (the write as
+        ``memory_state``, the ticket action as pending -> committed in one transaction),
+        so a retry resumes where the last run stopped and repeats nothing.
         """
         store = self.store
+        failure = MEMORY_WRITE_FAILED
         try:
             correction = store.get_correction(record_id)
             if correction is None:
                 return
-            if store.ticket_action_state(record_id) == PENDING:
-                store.commit_ticket_action(record_id)
             if correction["memory_state"] != MEMORY_WRITTEN:
                 await self.gateway.remember(
                     correction["document"], correction["dataset"],
                     f"{_CORRECTION_SOURCE}{record_id}",
                 )
                 store.set_memory_written(record_id)
-            if await self._verify(correction):
-                store.set_status(record_id, REMEMBERED)
-            else:
-                store.set_status(
-                    record_id, FAILED,
-                    "The correction was written, but a verification recall did not return "
-                    "it. Retry to verify again.",
-                )
-        except MemoryGatewayError as error:
-            store.set_status(record_id, FAILED, self.redact(str(error))[:500])
+            failure = NOT_VERIFIED
+            if not await self._verify(correction):
+                store.set_status(record_id, FAILED, NOT_VERIFIED)
+                return
+            failure = NOT_REMEMBERED
+            # Applies the note and the approval only while the action is pending, so
+            # reaching this line again on a retry changes nothing.
+            store.commit_ticket_action(record_id)
+            store.set_status(record_id, REMEMBERED)
         except Exception as error:
-            log.error("Indexing %s failed: %s", record_id, self.redact(type(error).__name__))
-            store.set_status(record_id, FAILED, "The correction could not be remembered.")
+            # The exception text stays in the server log. The ledger, which the API
+            # serves, gets the fixed message for the step that failed.
+            log.error(
+                "Indexing %s failed: %s", record_id,
+                self.redact(f"{type(error).__name__}: {error}"),
+            )
+            store.set_status(record_id, FAILED, failure)
 
     async def _verify(self, correction: dict[str, Any]) -> bool:
         """True once a recall on the correction's dataset returns its record id."""
@@ -430,7 +470,10 @@ def _correction_view(user: User, correction: dict[str, Any], *, full: bool = Fal
         "review_code": correction["review_code"],
     }
     if correction["error"]:
-        view["error"] = public_text(correction["error"])
+        # Fixed messages only. Anything else in the ledger (a build that stored exception
+        # text there) is served as the generic one.
+        stored = correction["error"]
+        view["error"] = stored if stored in _PUBLIC_ERRORS else MEMORY_WRITE_FAILED
     if correction["remembered_at"]:
         view["seconds"] = round(correction["remembered_at"] - correction["created_at"], 2)
     if full:
@@ -447,6 +490,14 @@ def _is_loopback(request: Request) -> bool:
     return host in {"127.0.0.1", "::1", "localhost", "testclient"}
 
 
+def _is_proxied(request: Request) -> bool:
+    """True when a proxy relayed the request, so its peer address is the proxy's.
+
+    Behind a reverse proxy on the same host every caller looks like 127.0.0.1.
+    """
+    return any(name in request.headers for name in _PROXY_HEADERS)
+
+
 # --- app -------------------------------------------------------------------------------
 
 
@@ -461,7 +512,10 @@ def create_app(gateway: Any = None, store: Store | None = None,
         try:
             yield
         finally:
+            # Stop the warm-up and wait until it has stopped before the gateway closes,
+            # so nothing is still recalling through a gateway that is being closed.
             warm.cancel()
+            await asyncio.wait({warm}, timeout=WARM_STOP_TIMEOUT_SECONDS)
             await runtime.drain()
             with_close = getattr(runtime.gateway, "close", None)
             if with_close is not None:
@@ -511,6 +565,11 @@ def create_app(gateway: Any = None, store: Store | None = None,
             if shared or correction["user_id"] == user.id:
                 return correction
         raise HTTPException(status_code=404, detail="Correction not found.")
+
+    def refuse_during_reset() -> None:
+        """409 while a reset holds the lock: it is about to wipe what a write would add."""
+        if runtime.reset_lock.locked():
+            raise HTTPException(status_code=409, detail=RESET_IN_PROGRESS)
 
     # -- read-only -----------------------------------------------------------------
 
@@ -642,9 +701,14 @@ def create_app(gateway: Any = None, store: Store | None = None,
                     done["live"] = live.done_field()
                 yield sse("done", done)
             except AnswerError as error:
-                yield sse("error", {"message": runtime.redact(str(error))[:500]})
+                # The provider's error text stays in the server log.
+                log.warning("Answer failed for %s: %s", user.id, runtime.redact(str(error)))
+                yield sse("error", {"message": ANSWER_UNAVAILABLE})
             except Exception as error:
-                log.error("Chat failed: %s", runtime.redact(type(error).__name__))
+                log.error(
+                    "Chat failed for %s: %s", user.id,
+                    runtime.redact(f"{type(error).__name__}: {error}"),
+                )
                 yield sse("error", {"message": "The answer could not be completed."})
             finally:
                 if live_task is not None and not live_task.done():
@@ -669,6 +733,7 @@ def create_app(gateway: Any = None, store: Store | None = None,
     async def create_correction(body: CorrectionBody,
                                 demo: DemoUser = Depends(require_user)) -> dict[str, Any]:
         user = policy_user(demo)
+        refuse_during_reset()
         if body.share == "org" and user.org != SHARING_ORG:
             raise HTTPException(
                 status_code=403,
@@ -724,6 +789,7 @@ def create_app(gateway: Any = None, store: Store | None = None,
     async def retry_correction(record_id: str,
                                demo: DemoUser = Depends(require_user)) -> dict[str, Any]:
         user = policy_user(demo)
+        refuse_during_reset()
         found = visible_correction(record_id, user)
         if found["status"] != REMEMBERED and not runtime.indexing_now(record_id):
             runtime.store.set_status(record_id, INDEXING)
@@ -736,20 +802,30 @@ def create_app(gateway: Any = None, store: Store | None = None,
     @app.post("/api/admin/reset")
     async def admin_reset(request: Request,
                           demo: DemoUser = Depends(require_user)) -> dict[str, Any]:
-        """Wipe and reseed every dataset and the ticket store. Loopback clients only."""
+        """Wipe and reseed every dataset and the ticket store.
+
+        Only for a direct loopback client that sends ``X-Confirm-Reset: yes``. A request
+        with a forwarding header came through a proxy, so its loopback address is the
+        proxy's and says nothing about the caller: it is refused.
+        """
         policy_user(demo)
         disabled = os.environ.get("DESKRELAY_DISABLE_RESET", "").strip().lower()
-        if disabled in {"1", "true", "yes", "on"} or not _is_loopback(request):
+        if (disabled in {"1", "true", "yes", "on"} or _is_proxied(request)
+                or not _is_loopback(request)):
             raise HTTPException(status_code=403, detail="Reset is only available locally.")
+        if request.headers.get(CONFIRM_RESET_HEADER, "").strip() != "yes":
+            raise HTTPException(
+                status_code=403, detail=f"Reset needs the {CONFIRM_RESET_HEADER}: yes header."
+            )
         async with runtime.reset_lock:
             await runtime.drain()
             try:
                 summary = await reseed(runtime.gateway, runtime.store)
             except MemoryGatewayError as error:
-                raise HTTPException(
-                    status_code=503, detail=public_text(runtime.redact(str(error)))[:500]
-                )
-            runtime._health = None
+                log.error("Reset failed: %s", runtime.redact(f"{type(error).__name__}: {error}"))
+                raise HTTPException(status_code=503, detail=RESET_FAILED)
+            finally:
+                runtime._health = None  # whatever happened, look at memory again
         # Datasets go out under their contract labels: user_maya is maya_private.
         summary["forgotten"] = [dataset_label(name) for name in summary.get("forgotten", [])]
         return {"status": "ok", **summary}
@@ -757,9 +833,19 @@ def create_app(gateway: Any = None, store: Store | None = None,
     # -- static front end --------------------------------------------------------------
 
     if STATIC_DIR.is_dir():
+        # Assets are served under /static and index.html at / only. Nothing is mounted
+        # at "/", so an unknown /api path or method gets the router's JSON 404 or 405,
+        # never a static-file response.
         app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
-        # Last: everything that is not an API route is the front end (index.html at /).
-        app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="frontend")
+        index_file = STATIC_DIR / "index.html"
+
+        @app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False,
+                       response_class=FileResponse)
+        async def index() -> FileResponse:
+            if not index_file.is_file():
+                raise HTTPException(status_code=404, detail="Not Found")
+            return FileResponse(index_file)
+
     return app
 
 

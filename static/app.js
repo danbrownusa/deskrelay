@@ -54,8 +54,8 @@
     streaming: false,
     abort: null,
     runId: 0,
-    healthOffline: false,
-    evidenceOffline: false,
+    memoryOffline: false,
+    currentEvidenceOffline: false,
     serverDown: false,
     ticket: null,
     ticketError: '',
@@ -304,6 +304,8 @@
     // A different analyst never sees the previous analyst's chat, evidence or ticket data.
     state.ticket = null;
     state.ticketError = '';
+    state.draft = DEFAULT_CORRECTION;
+    if (state.correction.status === 'idle') state.correction.error = '';
     resetConversation();
     renderTicket();
     loadTicket();
@@ -364,7 +366,7 @@
   /* ----------------------------------------------------------------- health */
 
   function isMemoryOffline() {
-    return state.healthOffline || state.evidenceOffline;
+    return state.memoryOffline;
   }
 
   function renderMemoryPills() {
@@ -380,14 +382,14 @@
     }
     $.memoryPill.className = 'pill ' + cls;
     $.memoryPillText.textContent = text;
-    $.evidenceOffline.hidden = !offline;
+    $.evidenceOffline.hidden = !state.currentEvidenceOffline;
     renderCorrectionState();
   }
 
   async function refreshHealth() {
     try {
       const health = await apiJson('/api/health');
-      state.healthOffline = !!health && health.memory === 'offline';
+      state.memoryOffline = !!health && health.memory === 'offline';
       state.serverDown = false;
     } catch (_) {
       state.serverDown = true;
@@ -557,7 +559,9 @@
   function renderEvidence(evidence) {
     const list = $.evidenceList;
     list.replaceChildren();
-    state.evidenceOffline = !!evidence && evidence.memory_state === 'offline';
+    // Latest signal wins: a real evidence payload updates the memory state; clearing the panel does not.
+    state.currentEvidenceOffline = !!evidence && evidence.memory_state === 'offline';
+    if (evidence) state.memoryOffline = state.currentEvidenceOffline;
     renderMemoryPills();
 
     if (!evidence) {
@@ -1026,8 +1030,8 @@
 
     $.correctionText.placeholder = 'Describe the correction…';
     if ($.correctionText.value !== state.draft) $.correctionText.value = state.draft;
-    $.correctionText.disabled = busy || settled || c.status === 'failed';
-    $.approveBtn.disabled = busy || settled || c.status === 'failed' || !state.draft.trim();
+    $.correctionText.disabled = !ticket || busy || settled || c.status === 'failed';
+    $.approveBtn.disabled = !ticket || busy || settled || c.status === 'failed' || !state.draft.trim();
     $.approveLabel.textContent = busy ? 'Indexing…' : settled ? 'Approved & shared' : 'Approve & share';
     $.visibilityText.textContent = 'Visible only to ' + (c.visibleTo || TICKET_ORG + ' analysts');
     renderCorrectionState();
@@ -1047,6 +1051,8 @@
       if (forUser !== state.user.id) return;
       state.ticket = ticket && typeof ticket === 'object' ? ticket : null;
       state.ticketError = state.ticket ? '' : 'The ticket could not be loaded.';
+      // The server says the ticket is open, so a locally "remembered" correction is stale.
+      if (state.ticket && state.ticket.status === 'open' && state.correction.status === 'remembered') forgetCorrection();
     } catch (err) {
       if (forUser !== state.user.id) return;
       state.ticket = null;

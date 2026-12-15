@@ -48,7 +48,9 @@ def reset_via_server(url: str) -> int:
     started = time.perf_counter()
     try:
         response = httpx.post(
-            f"{url}/api/admin/reset", headers={"X-User": RESET_USER},
+            f"{url}/api/admin/reset",
+            # The server refuses a reset that does not confirm itself with this header.
+            headers={"X-User": RESET_USER, "X-Confirm-Reset": "yes"},
             timeout=RESET_TIMEOUT_SECONDS,
         )
     except httpx.HTTPError as error:
