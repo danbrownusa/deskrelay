@@ -4,6 +4,11 @@
  * real text/event-stream Response for POST /api/chat so the app exercises the
  * same fetch + ReadableStream parser it uses against the live server.
  *
+ * The mock holds no figures of its own. Every number it shows comes from
+ * /static/edgar_story.json, the browser copy of the cached SEC EDGAR facts that
+ * `python -m deskrelay.edgar_seed` (and every seed) writes. Without that file the
+ * mock says so instead of showing numbers.
+ *
  * Optional extras for rehearsing edge states:
  *   ?mock=1&fail=1     first indexing attempt fails (shows Failed + Retry)
  *   ?mock=1&offline=1  memory reports offline
@@ -20,6 +25,12 @@
   var INDEX_MS = 3000;
   var TOKEN_MS = 26;
   var VISIBLE_TO = 'Northstar analysts';
+  var STORY_URL = '/static/edgar_story.json';
+  var NO_STORY =
+    'Mock data is not generated yet. Run "python -m deskrelay.edgar_seed" once to cache the real SEC EDGAR facts.';
+  var ANSWER_OFFLINE =
+    "Memory is offline, so I cannot answer from the firm's memory right now. " +
+    'No guidance, review code or ticket action is available until it is back.';
 
   var USERS = [
     { id: 'maya', name: 'Maya Chen', org: 'Northstar', role: 'Analyst', avatar: 'MC' },
@@ -29,59 +40,126 @@
   var MODELS = { default: 'gpt-4o-mini', models: ['gpt-4o-mini', 'gpt-4o', 'gpt-4.1-mini'] };
 
   /* ---- shared in-memory state (survives persona switches, resets on reload) ---- */
-  var ticket = {
-    id: 'R-17',
-    title: 'Confirm Voltara total capex',
-    status: 'open',
-    proposed_total_m: 100,
-    notes: 'Model proposes $100M total capex ($80M reported + $20M pilot). Analyst sign-off needed before the note ships.'
-  };
+  var story = null; // the cached EDGAR story; everything below is built from it
+  var ticket = null;
+  var cards = null;
+  var answers = null;
+  var capex = null;
+  var storyPattern = null;
   var correction = null; // { record_id, status, error, text, author, attempts }
   var seq = 0;
 
-  var FILING_10K = {
-    dataset: 'public_filings',
-    source: 'Voltara FY25 10-K · p. 48',
-    snippet: 'Capital expenditures totaled $80 million for fiscal 2025.',
-    record_id: 'pub_10k_p48'
-  };
-  var FILING_8K = {
-    dataset: 'public_filings',
-    source: 'Voltara Q4 8-K · p. 6',
-    snippet: 'Includes $20 million for the pilot line.',
-    record_id: 'pub_8k_p6'
-  };
-  var MERIDIAN_NOTE = {
-    dataset: 'meridian_brain',
-    source: 'Meridian desk note · Voltara coverage',
-    snippet: 'House view: model the Voltara pilot line as a separate growth project when sizing capex.',
-    record_id: 'mer_note_014'
-  };
+  function usd(millions) {
+    return '$' + Number(millions).toLocaleString('en-US') + 'M';
+  }
 
-  var ANSWER_WRONG =
-    "Voltara's total capex is **$100M** including the pilot.\n\n" +
-    '- FY25 10-K: capital expenditures of $80M\n' +
-    '- Q4 8-K: $20M for the pilot line\n\n' +
-    'Adding the pilot to reported capex gives $80M + $20M = **$100M**. ' +
-    '*No firm memory was found for this question.*';
-  var ANSWER_RIGHT =
-    "Voltara's total capex is **$80M**: **$60M core** + **$20M pilot**.\n\n" +
-    '- The FY25 10-K reports $80M of capital expenditures *in total*.\n' +
-    '- The $20M pilot line from the Q4 8-K is already inside that $80M.\n' +
-    '- Northstar firm memory (ticket `R-17`) flags the earlier $100M figure as a double-count.\n\n' +
-    'Do not add the pilot again.';
-  var ANSWER_MERIDIAN =
-    "Voltara's total capex is **$100M** including the pilot.\n\n" +
-    '- FY25 10-K: capital expenditures of $80M\n' +
-    '- Q4 8-K: $20M for the pilot line\n' +
-    '- Meridian firm memory: size the pilot line as a separate growth project\n\n' +
-    'Adding the pilot to reported capex gives $80M + $20M = **$100M**.';
-  var ANSWER_OFFLINE =
-    "Voltara's total capex is **$100M** including the pilot ($80M reported + $20M pilot).\n\n" +
-    '*Memory is offline, so this answer was generated without any recalled evidence.*';
-  var ANSWER_OTHER =
-    "I can answer questions about Voltara's filings and your firm's shared memory.\n\n" +
-    'Try asking: *What is Voltara\'s total capex, including the pilot?*';
+  function isStory(data) {
+    if (!data || typeof data !== 'object') return false;
+    var numbers = ['total_m', 'component_m', 'core_m', 'wrong_m'].every(function (key) {
+      return typeof data[key] === 'number' && isFinite(data[key]);
+    });
+    var parts = [data.ticket, data.total, data.component].every(function (part) {
+      return !!part && typeof part === 'object';
+    });
+    return numbers && parts;
+  }
+
+  function escapeRegExp(text) {
+    return String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  /* Build the ticket, the evidence cards and the scripted answers from the real facts. */
+  function useStory(data) {
+    story = data;
+    var name = String(data.company || '');
+    var fy = String(data.fiscal_label || '');
+    var total = usd(data.total_m);
+    var part = usd(data.component_m);
+    var rest = usd(data.core_m);
+    var wrong = usd(data.wrong_m);
+    var prior = typeof data.prior_total_m === 'number' ? usd(data.prior_total_m) : '';
+    var partLabel = String(data.component_label || 'first quarter');
+    var restLabel = String(data.core_label || 'rest of year');
+
+    storyPattern = new RegExp('\\b(' + escapeRegExp(name) + '|' + escapeRegExp(data.ticker || name) + ')\\b', 'i');
+    ticket = {
+      id: 'R-17',
+      title: String(data.ticket.title || ''),
+      status: 'open',
+      proposed_total_m: data.wrong_m,
+      notes: String(data.ticket.notes || ''),
+      suggested_correction: String(data.correction_text || '')
+    };
+    capex = {
+      // The filing's figures: the first quarter is one part of the fiscal-year total.
+      right: {
+        core_m: data.core_m, pilot_m: data.component_m, total_m: data.total_m,
+        core_label: restLabel, pilot_label: partLabel
+      },
+      // The model draft's double count: the full year with the first quarter added again.
+      wrong: {
+        core_m: data.total_m, pilot_m: data.component_m, total_m: data.wrong_m,
+        core_label: fy + ' total', pilot_label: partLabel + ' added again'
+      }
+    };
+    cards = {
+      annual: {
+        dataset: 'public_filings',
+        source: name + ' ' + fy + ' Form ' + String(data.total.form || '') + ' · ' + String(data.total.accession || ''),
+        snippet: 'Capital expenditure for ' + fy + ' was ' + total + ' (' + String(data.concept || '') + ').',
+        record_id: 'pub_annual'
+      },
+      quarter: {
+        dataset: 'public_filings',
+        source: name + ' ' + partLabel + ' Form ' + String(data.component.form || '') + ' · ' +
+          String(data.component.accession || ''),
+        snippet: 'First-quarter capital expenditure was ' + part + ', already inside the ' + fy + ' total.',
+        record_id: 'pub_quarter'
+      },
+      meridian: {
+        dataset: 'meridian_brain',
+        source: 'Meridian note M-8 · ' + name + ' coverage',
+        snippet: prior
+          ? 'Filing check MRD-4471: capital expenditure was ' + prior + ' in the prior fiscal year and ' + total +
+            ' in ' + fy + '.'
+          : 'Filing check MRD-4471 confirmed the ' + fy + ' capital expenditure of ' + total + '.',
+        record_id: 'mer_note_m8'
+      }
+    };
+    answers = {
+      wrong:
+        name + "'s total " + fy + ' capex is **' + wrong + '**.\n\n' +
+        '- ' + fy + ' Form 10-K: capital expenditure of ' + total + '\n' +
+        '- ' + partLabel + ' Form 10-Q: ' + part + '\n\n' +
+        'Adding the first quarter to the full-year figure gives ' + total + ' + ' + part + ' = **' + wrong + '**. ' +
+        '*No firm memory was found for this question.*',
+      right:
+        name + "'s total " + fy + ' capex is **' + total + '**: **' + rest + ' ' + restLabel + '** + **' + part +
+        ' ' + partLabel + '**.\n\n' +
+        '- The ' + fy + ' Form 10-K reports ' + total + ' of capital expenditure *in total*.\n' +
+        '- The ' + part + ' first quarter from the Form 10-Q is already inside that ' + total + '.\n' +
+        '- Northstar firm memory (ticket `R-17`) flags the earlier ' + wrong + ' figure as a double-count.\n\n' +
+        'Do not add the first quarter again.',
+      meridian:
+        name + "'s total " + fy + ' capex is **' + total + '**, first quarter included.\n\n' +
+        '- ' + fy + ' Form 10-K: capital expenditure of ' + total + '\n' +
+        '- ' + partLabel + ' Form 10-Q: ' + part + ', already inside the total\n' +
+        (prior
+          ? '- Meridian firm memory (note M-8): ' + prior + ' in the prior fiscal year'
+          : '- Meridian firm memory (note M-8) tracks this figure'),
+      other:
+        'I can answer questions about ' + name + "'s capital expenditure and your firm's shared memory. " +
+        'Mock mode holds only the cached ' + name + ' facts; live SEC EDGAR questions about other companies ' +
+        'need the running server.\n\n' +
+        'Try asking: *' + String(data.chip_question || '') + '*'
+    };
+  }
+
+  // The page's own fetch: the app only routes its API calls through DeskRelayMock.fetch.
+  var storyReady = window.fetch(STORY_URL, { cache: 'no-store' })
+    .then(function (response) { return response.ok ? response.json() : null; })
+    .then(function (data) { if (isStory(data)) useStory(data); })
+    .catch(function () { /* no browser copy: the mock reports it instead of showing numbers */ });
 
   function json(status, body) {
     return new Response(JSON.stringify(body), {
@@ -135,20 +213,26 @@
   ];
 
   function buildScript(user, message) {
+    var state = SIM_OFFLINE ? 'offline' : 'empty';
+    if (!story) {
+      return { evidence: { memory_state: state, cards: [] }, answer: NO_STORY };
+    }
     var northstar = user.org === 'Northstar';
-    var aboutCapex = /capex|capital|pilot|spend|invest/i.test(message);
-    if (!aboutCapex) {
-      return { evidence: { memory_state: SIM_OFFLINE ? 'offline' : 'empty', cards: [] }, answer: ANSWER_OTHER };
+    var aboutCapex = /capex|capital|spend|invest|quarter/i.test(message);
+    var otherCompany = !storyPattern.test(message) && /nvidia|nvda|apple|aapl/i.test(message);
+    if (!aboutCapex || otherCompany) {
+      return { evidence: { memory_state: state, cards: [] }, answer: answers.other };
     }
     if (SIM_OFFLINE) {
+      // Like the server: with memory offline nothing is answered and no figure is shown.
       return { evidence: { memory_state: 'offline', cards: [] }, answer: ANSWER_OFFLINE };
     }
     if (!northstar) {
       // Rival firm: public filings + its own firm memory. Never Northstar's correction.
       return {
-        evidence: { memory_state: 'ok', cards: [FILING_10K, FILING_8K, MERIDIAN_NOTE] },
-        answer: ANSWER_MERIDIAN,
-        capex: { core_m: 80, pilot_m: 20, total_m: 100 }
+        evidence: { memory_state: 'ok', cards: [cards.annual, cards.quarter, cards.meridian] },
+        answer: answers.meridian,
+        capex: capex.right
       };
     }
     if (correction && correction.status === 'remembered') {
@@ -162,18 +246,18 @@
               snippet: correction.text,
               record_id: correction.record_id
             },
-            FILING_10K,
-            FILING_8K
+            cards.annual,
+            cards.quarter
           ]
         },
-        answer: ANSWER_RIGHT,
-        capex: { core_m: 60, pilot_m: 20, total_m: 80 }
+        answer: answers.right,
+        capex: capex.right
       };
     }
     return {
-      evidence: { memory_state: 'ok', cards: [FILING_10K, FILING_8K] },
-      answer: ANSWER_WRONG,
-      capex: { core_m: 80, pilot_m: 20, total_m: 100 }
+      evidence: { memory_state: 'ok', cards: [cards.annual, cards.quarter] },
+      answer: answers.wrong,
+      capex: capex.wrong
     };
   }
 
@@ -265,11 +349,13 @@
 
     if (method === 'GET' && path === '/api/tickets/R-17') {
       if (!northstar) return json(403, { detail: 'R-17 is restricted to Northstar analysts.' });
+      if (!ticket) return json(503, { detail: NO_STORY });
       return json(200, Object.assign({}, ticket));
     }
 
     if (method === 'POST' && path === '/api/corrections') {
       if (!northstar) return json(403, { detail: 'Only Northstar analysts can approve R-17.' });
+      if (!ticket) return json(503, { detail: NO_STORY });
       var body = parseBody(opts.body);
       if (!body || body.ticket_id !== 'R-17') return json(404, { detail: 'Unknown ticket.' });
       var text = typeof body.text === 'string' ? body.text.trim() : '';
@@ -288,7 +374,7 @@
           attempts: 0
         };
         ticket.status = 'approved';
-        ticket.corrected_total_m = 80;
+        ticket.corrected_total_m = story.total_m;
         startIndexing();
       }
       // Idempotent: a repeat POST returns the existing record and never duplicates the ticket action.
@@ -335,19 +421,25 @@
     return new Promise(function (resolve, reject) {
       if (signal && signal.aborted) { reject(abortError()); return; }
       var timer = 0;
+      var aborted = false;
       function onAbort() {
+        aborted = true;
         window.clearTimeout(timer);
         reject(abortError());
       }
-      timer = window.setTimeout(function () {
-        if (signal) signal.removeEventListener('abort', onAbort);
-        try {
-          resolve(handle(path, opts));
-        } catch (_) {
-          resolve(json(500, { detail: 'Mock server error.' }));
-        }
-      }, LATENCY_MS);
       if (signal) signal.addEventListener('abort', onAbort, { once: true });
+      // Every request waits for the cached EDGAR facts to load (or to be found missing).
+      storyReady.then(function () {
+        if (aborted) return;
+        timer = window.setTimeout(function () {
+          if (signal) signal.removeEventListener('abort', onAbort);
+          try {
+            resolve(handle(path, opts));
+          } catch (_) {
+            resolve(json(500, { detail: 'Mock server error.' }));
+          }
+        }, LATENCY_MS);
+      });
     });
   }
 

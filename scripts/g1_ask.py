@@ -5,6 +5,10 @@ Nothing is added or cognified here. The context comes from the memory that
 ``scripts/g1_load.py`` left on disk before it exited: Cognee recalls it without
 writing an answer, and the app's chat model answers from that context alone.
 
+The default question and the two figures the check looks for come from the cached SEC
+EDGAR facts that ``g1_load.py`` loaded (``deskrelay.edgar_seed``); no company figure is
+written in this script.
+
 Usage: g1_ask.py ["another question"]
 """
 
@@ -12,7 +16,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import re
 import sys
 import time
 from pathlib import Path
@@ -23,6 +26,7 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from deskrelay.answer import AnswerError, answer_from_memory  # noqa: E402
 from deskrelay.config import ConfigError  # noqa: E402
+from deskrelay.edgar_seed import EdgarError, Story, load_story, mentions  # noqa: E402
 from deskrelay.memory import (  # noqa: E402
     NORTHSTAR_BRAIN,
     PUBLIC_FILINGS,
@@ -30,22 +34,32 @@ from deskrelay.memory import (  # noqa: E402
     MemoryGatewayError,
 )
 
-QUESTION = "What is Voltara's total capex and does it include the pilot?"
+EDGAR_HINT = "run ~/deskrelay-venv/bin/python -m deskrelay.edgar_seed first"
+
+
+def demo_story() -> Story:
+    """The demo story from the cached SEC EDGAR facts (the cache only, no network)."""
+    try:
+        return load_story(live=False)
+    except EdgarError:
+        print(f"[g1_ask] ERROR: no usable cached EDGAR facts for the demo story: {EDGAR_HINT}")
+        sys.exit(2)
+
+
+STORY = demo_story()
+QUESTION = STORY.question
 DATASETS = [PUBLIC_FILINGS, NORTHSTAR_BRAIN]
 
-# Facts that exist only in the loaded filing; the question itself contains neither.
+# Figures that exist only in the loaded EDGAR source; the question itself contains
+# neither. Each label maps to the amount, in $ millions, that the text must state.
 EXPECTED_FACTS = {
-    "$80 million total capex": r"\$?\s*80(?:\.0+)?\s*(?:million|mn|m)\b",
-    "$20 million pilot": r"\$?\s*20(?:\.0+)?\s*(?:million|mn|m)\b",
+    f"${STORY.total_m:,} million total {STORY.fiscal_label} capex": STORY.total_m,
+    f"${STORY.component_m:,} million first quarter": STORY.component_m,
 }
 
 
 def missing_facts(text: str) -> list[str]:
-    return [
-        fact
-        for fact, pattern in EXPECTED_FACTS.items()
-        if not re.search(pattern, text, flags=re.IGNORECASE)
-    ]
+    return [fact for fact, amount_m in EXPECTED_FACTS.items() if not mentions(text, amount_m)]
 
 
 async def main() -> int:

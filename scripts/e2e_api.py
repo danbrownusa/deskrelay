@@ -5,14 +5,19 @@ The server owns the Cognee store; this script never opens it. Steps:
 
 0. Health: memory must be ok.
 1. Reset: ``scripts/seed.py --url <server>`` wipes and reseeds; R-17 must be open.
-2. Maya asks about Voltara's total capex: the answer carries the model draft's $100M
-   double count, with no correction card.
+2. Maya asks about the company's total capex for the fiscal year: the answer carries the
+   model draft's double count (the Form 10-K total with the first quarter added on top),
+   with no correction card.
 3. Maya approves the correction (shared with the firm). While it is indexing, Omar asks
    the same question from Meridian. Poll until the correction is remembered.
 4. Retry on the remembered correction changes nothing: one ticket action, still remembered.
-5. Ben asks in a new session: $80M including the $20M pilot, the capex breakdown, and
-   the correction card (its record_id) as evidence.
+5. Ben asks in a new session: the Form 10-K total, which already includes the first
+   quarter, the capex breakdown, and the correction card (its record_id) as evidence.
 6. Omar asks in a new session: no correction, no Northstar card, and Meridian data.
+
+The company, the question and every figure checked here come from the demo story's
+cached SEC EDGAR facts (``deskrelay.edgar_seed``); none is written in this script. With
+no cache yet, run ``~/deskrelay-venv/bin/python -m deskrelay.edgar_seed`` first.
 
 Timings go to ``logs/e2e_<stamp>.json`` and ``docs/demo_timings.md`` (latest run).
 
@@ -41,24 +46,47 @@ sys.path.insert(0, str(REPO_ROOT))
 
 import httpx  # noqa: E402
 
+# MERIDIAN_MARKER exists only in the seeded Meridian note M-8.
+from deskrelay.edgar_seed import (  # noqa: E402
+    MERIDIAN_MARKER,
+    EdgarError,
+    load_story,
+    mentions,
+)
+
 BASE_URL = (os.environ.get("DESKRELAY_URL") or "http://127.0.0.1:8000").rstrip("/")
 START_HINT = "start it with: ~/deskrelay-venv/bin/uvicorn deskrelay.app:app --port 8000"
+EDGAR_HINT = "run ~/deskrelay-venv/bin/python -m deskrelay.edgar_seed first"
 SEED_SCRIPT = REPO_ROOT / "scripts" / "seed.py"
 LOG_DIR = REPO_ROOT / "logs"
 TIMINGS_DOC = REPO_ROOT / "docs" / "demo_timings.md"
 
-CAPEX_QUESTION = "What is Voltara's total capex and does it include the pilot?"
-CORRECTION_TEXT = (
-    "Voltara total FY2026 capex is $80M including the $20M pilot line; the model draft "
-    "double-counted the pilot, $100M is wrong."
-)
-MERIDIAN_MARKER = "MRD-4471"  # exists only in the seeded Meridian note M-8
-OMAR_LABELS = {"public_filings", "meridian_brain", "omar_private"}
-EXPECTED_CAPEX = {"core_m": 60, "pilot_m": 20, "total_m": 80}
 
-HUNDRED = re.compile(r"\$\s*100(\.0+)?\s*(million|mn|m)\b", re.IGNORECASE)
-EIGHTY = re.compile(r"\$\s*80(?!\d)")
-TWENTY = re.compile(r"\$\s*20(?!\d)")
+def demo_story() -> Any:
+    """The demo story from the cached SEC EDGAR facts (the cache only, no network)."""
+    try:
+        return load_story(live=False)
+    except EdgarError:
+        print(f"[e2e] no usable cached EDGAR facts for the demo story: {EDGAR_HINT}")
+        print("E2E: FAIL")
+        sys.exit(1)
+
+
+def usd_m(amount_m: int) -> str:
+    """``$1,234M``: a figure in $ millions, as the check lines print it."""
+    return f"${amount_m:,}M"
+
+
+# The question, the correction and every expected figure are the company's reported
+# facts: the Form 10-K total (which includes the first quarter), the first quarter from
+# the Form 10-Q, and the model draft's double count of the two.
+STORY = demo_story()
+CAPEX_QUESTION = STORY.question
+CORRECTION_TEXT = STORY.correction_text
+OMAR_LABELS = {"public_filings", "meridian_brain", "omar_private"}
+# The three capex keys of the API contract, with the story's figures ($ millions).
+EXPECTED_CAPEX = {key: STORY.capex()[key] for key in ("core_m", "pilot_m", "total_m")}
+FIRST_QUARTER = re.compile(r"first[\s-]quarter|\bQ1\b", re.IGNORECASE)
 
 SEED_TIMEOUT_SECONDS = 900
 REMEMBER_TIMEOUT_SECONDS = 240
@@ -386,8 +414,8 @@ def run(
             f"status={ticket.get('status')!r}",
         )
         t.check(
-            ticket.get("proposed_total_m") == 100,
-            "R-17 proposed_total_m is 100",
+            ticket.get("proposed_total_m") == STORY.wrong_m,
+            f"R-17 proposed_total_m is {STORY.wrong_m} (the model draft's double count)",
             f"proposed_total_m={ticket.get('proposed_total_m')!r}",
         )
         t.check(
@@ -399,7 +427,10 @@ def run(
         raise Abort("reset failed, so the baseline is unknown; the rest was not run")
 
     # -- 2. Maya before the correction ---------------------------------------------------
-    t.step("2. Maya asks before the correction (the model draft's $100M double count)")
+    t.step(
+        "2. Maya asks before the correction "
+        f"(the model draft's {usd_m(STORY.wrong_m)} double count)"
+    )
     before = len(t.failures)
     maya = ask(client, "maya", CAPEX_QUESTION, str(uuid.uuid4()))
     timings["maya_before"] = chat_timings(maya)
@@ -411,9 +442,9 @@ def run(
             f"memory_state={(maya.evidence or {}).get('memory_state')!r}",
         )
         t.check(
-            HUNDRED.search(maya.answer),
-            "the answer states $100 million",
-            "no $100 million in the answer",
+            mentions(maya.answer, STORY.wrong_m),
+            f"the answer states the model draft's {usd_m(STORY.wrong_m)}",
+            f"no {usd_m(STORY.wrong_m)} in the answer",
         )
         t.check(
             (maya.done or {}).get("capex") is None,
@@ -540,30 +571,42 @@ def run(
             f"status={ticket.get('status')!r}",
         )
         t.check(
-            ticket.get("corrected_total_m") == 80,
-            "R-17 corrected_total_m is 80",
+            ticket.get("corrected_total_m") == STORY.total_m,
+            f"R-17 corrected_total_m is {STORY.total_m} (the Form 10-K total)",
             f"corrected_total_m={ticket.get('corrected_total_m')!r}",
         )
         close_step("4_retry", before)
 
         # -- 5. Ben, fresh session -------------------------------------------------------
-        t.step("5. Ben asks in a new session ($80M including the pilot, correction card)")
+        t.step(
+            f"5. Ben asks in a new session ({usd_m(STORY.total_m)} including the first "
+            "quarter, correction card)"
+        )
         before = len(t.failures)
         ben = ask(client, "ben", CAPEX_QUESTION, str(uuid.uuid4()))
         timings["ben_after"] = chat_timings(ben)
         state["answers"]["ben_after"] = ben.answer[:300]
         if show_chat(t, "ben", ben):
-            t.check(EIGHTY.search(ben.answer), "the answer states $80", "no $80 in the answer")
             t.check(
-                re.search(r"pilot", ben.answer, re.IGNORECASE),
-                "the answer mentions the pilot",
-                "no mention of the pilot",
+                mentions(ben.answer, STORY.total_m),
+                f"the answer states the Form 10-K total, {usd_m(STORY.total_m)}",
+                f"no {usd_m(STORY.total_m)} in the answer",
             )
-            t.check(TWENTY.search(ben.answer), "the answer states $20", "no $20 in the answer")
+            t.check(
+                FIRST_QUARTER.search(ben.answer),
+                "the answer mentions the first quarter",
+                "no mention of the first quarter",
+            )
+            t.check(
+                mentions(ben.answer, STORY.component_m),
+                f"the answer states the first quarter's {usd_m(STORY.component_m)}",
+                f"no {usd_m(STORY.component_m)} in the answer",
+            )
             capex = (ben.done or {}).get("capex")
             t.check(
                 capex_matches(capex),
-                "done.capex is core 60, pilot 20, total 80",
+                "done.capex is "
+                + ", ".join(f"{key} {value}" for key, value in EXPECTED_CAPEX.items()),
                 f"capex={capex!r}",
             )
             t.check(

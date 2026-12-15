@@ -6,6 +6,14 @@ Two ways, because only one process may own the Cognee stores:
 * a DeskRelay server is running: ask it to reset itself (POST /api/admin/reset);
 * no server: wipe the store files and reseed in this process.
 
+The baseline holds no made-up figure. The process that reseeds starts by fetching the
+company's XBRL facts live from SEC EDGAR (``deskrelay.edgar_seed``) and renders the
+public source, Northstar's model draft and ticket R-17, and Meridian's note from them.
+When EDGAR cannot be reached, the facts last fetched (``data/public/edgar_<ticker>.json``)
+are used instead; with no cache either, seeding fails. SEC asks automated clients to
+identify themselves: set ``DESKRELAY_SEC_USER_AGENT`` in ``.env`` to the app name plus a
+contact email.
+
 Usage:
   unset OPENAI_API_KEY ANTHROPIC_API_KEY; scripts/seed.py              # auto-detect
   scripts/seed.py --url http://127.0.0.1:8000                           # require the server

@@ -673,3 +673,55 @@ button:focus-visible, select:focus-visible { outline: 2px solid var(--blue); out
 @media (prefers-reduced-motion: reduce) {
   * { animation-duration: 0.001s !important; transition-duration: 0.001s !important; }
 }
+
+/* ---------- Company picker (static/picker.js) ---------- */
+.ticker-picker { display: flex; align-items: center; justify-content: flex-end; gap: 10px; min-width: 0; }
+.ticker-picker-status {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ink-2);
+}
+.ticker-picker[data-state="pending"] .ticker-picker-status,
+.ticker-picker[data-state="empty"] .ticker-picker-status,
+.ticker-picker[data-state="idle"] .ticker-picker-status { color: var(--muted); font-weight: 600; }
+.ticker-picker[data-state="missing"] .ticker-picker-status,
+.ticker-picker[data-state="invalid"] .ticker-picker-status { color: var(--red-700); }
+.ticker-picker[data-state="offline"] .ticker-picker-status { color: var(--amber-800); }
+.ticker-picker-label {
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.ticker-picker-input {
+  flex: 0 0 auto;
+  width: 108px;
+  padding: 6px 12px;
+  border: 1px solid var(--blue-200);
+  border-radius: 999px;
+  background: var(--blue-50);
+  color: var(--blue-600);
+  font-family: var(--mono);
+  font-size: 13.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.ticker-picker-input::placeholder { color: var(--muted); font-weight: 500; text-transform: none; }
+.ticker-picker-input:focus { outline: 2px solid var(--blue); outline-offset: 1px; background: #fff; }
+.ticker-picker[data-state="missing"] .ticker-picker-input,
+.ticker-picker[data-state="invalid"] .ticker-picker-input {
+  border-color: var(--red);
+  background: var(--red-100);
+  color: var(--red-700);
+}
+@media (max-width: 1020px) {
+  .ticker-picker-label { display: none; }
+  .ticker-picker-status { max-width: 180px; }
+}

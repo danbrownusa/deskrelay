@@ -111,15 +111,22 @@ LIVE_UNAVAILABLE_NOTE = (
     "(timeout or unreachable). Say in one short sentence that live SEC data was "
     "unavailable for it, and never supply its figures from your own knowledge."
 )
+LIVE_FOCUS_NOTE = (
+    "The analyst has {company} selected in the company picker. When the question names "
+    "no company (it says 'it', 'its', 'this company' or 'the company'), it is about "
+    "{company}; a question that names another company is about the company it names."
+)
 _TICKER = re.compile(r"[A-Z]{1,5}(?:-[A-Z])?")
 
 
-def live_addendum(companies: Sequence[str], unavailable: Sequence[str] = ()) -> str:
+def live_addendum(companies: Sequence[str], unavailable: Sequence[str] = (),
+                  focus: str | None = None) -> str:
     """The extra system-prompt paragraph for a question that named a public company.
 
     ``companies`` are the tickers whose live EDGAR cards are in the context;
-    ``unavailable`` are the tickers EDGAR did not answer for. Only ticker-shaped
-    values are stated.
+    ``unavailable`` are the tickers EDGAR did not answer for; ``focus`` is the ticker
+    picked in the front end, the subject of a question that names no company. Only
+    ticker-shaped values are stated.
     """
 
     def names(tickers: Sequence[str]) -> str:
@@ -133,6 +140,8 @@ def live_addendum(companies: Sequence[str], unavailable: Sequence[str] = ()) -> 
         parts.append(LIVE_UNAVAILABLE_NOTE.format(companies=names(unavailable)))
         if not companies:
             parts.append("Answer from the memory context only.")
+    if parts and focus and _TICKER.fullmatch(str(focus)):
+        parts.append(LIVE_FOCUS_NOTE.format(company=focus))
     return " ".join(parts)
 
 

@@ -3,7 +3,7 @@
 Run: ``~/deskrelay-venv/bin/uvicorn deskrelay.app:app --port 8000``
 
 The ``X-User`` header names the demo user. ``deskrelay.security.require_user`` checks it
-on every ``/api`` route except the bootstrap ones (health, users, models). Tenant and
+on every ``/api`` route except the bootstrap ones (health, users, models, company). Tenant and
 datasets are derived from that user in ``deskrelay.policy``; nothing the client sends
 selects a dataset. ``session_id``
 is a client conversation id and is never passed to Cognee. All memory access goes
@@ -90,8 +90,19 @@ _REVIEW_CODE_IN_TEXT = re.compile(r"\b(?:review\s+)?code[:\s]+([A-Z0-9][A-Z0-9-]
 _CORRECTION_SOURCE = "correction-"
 
 
-def _money(amount: int) -> re.Pattern[str]:
-    return re.compile(rf"\$\s*{amount}(?:\.0+)?\s*(?:million|mn|m)\b", re.I)
+def _story() -> Any:
+    """The demo story's EDGAR facts as last cached, or None before the first seed."""
+    from deskrelay.edgar_seed import cached_story
+
+    return cached_story()
+
+
+def _suggested_correction(ticket_id: str) -> str | None:
+    """The correction an analyst would write on the story's ticket, with its real figures."""
+    from deskrelay.edgar_seed import TICKET_ID
+
+    story = _story()
+    return story.correction_text if story is not None and ticket_id == TICKET_ID else None
 
 
 # --- request bodies -------------------------------------------------------------------
@@ -104,6 +115,8 @@ class ChatBody(BaseModel):
     # Optional: the session's recent user questions, so follow-ups do not repeat them.
     # Advisory only: anything in the list that is not a string is ignored.
     asked: list[Any] | None = Field(default=None, max_length=50)
+    # Optional: the ticker chosen in the front end's company picker (live SEC data).
+    ticker: str | None = Field(default=None, max_length=16)
 
 
 class RecallBody(BaseModel):
@@ -206,28 +219,36 @@ def build_cards(contexts: list[Any], sources: list[Any]) -> list[dict[str, Any]]
     return cards[:MAX_CARDS]
 
 
-def capex_summary(question: str, answer: str, recalled: Recalled) -> dict[str, int] | None:
-    """The reconciled Voltara capex breakdown, when the answer is that reconciliation.
+def capex_summary(question: str, answer: str, recalled: Recalled) -> dict[str, Any] | None:
+    """The reconciled capex breakdown, when the answer is that reconciliation.
 
-    Present only when the question or answer concerns Voltara capex, the recalled
-    evidence holds the filing's $80M total and $20M pilot, the answer itself states the
-    $80M total, and no uncorrected firm draft governs (a draft claiming $100M with no
-    approved correction in evidence means the answer is the draft's figure).
+    Every number is one of the story's EDGAR facts (``deskrelay.edgar_seed``): the
+    fiscal-year total, the first quarter inside it (``pilot_m``, the contract's name for
+    the component) and the rest of the year (``core_m``). Present only when the question
+    or answer concerns the story company's capex, the recalled evidence holds the
+    filing's total and its first-quarter component, the answer itself states the total,
+    and no uncorrected firm draft governs (a draft claiming the double-counted sum with
+    no approved correction in evidence means the answer is the draft's figure).
     """
+    from deskrelay.edgar_seed import mentions
+
+    story = _story()
+    if story is None:
+        return None
     text = f"{question}\n{answer}"
     if not _CAPEX_TOPIC.search(text):
         return None
-    if "voltara" not in f"{text}\n{recalled.context}".lower():
+    context = recalled.context
+    if not story.is_about(f"{text}\n{context}"):
         return None
-    if not (_money(80).search(recalled.context) and _money(20).search(recalled.context)):
+    if not (mentions(context, story.total_m) and mentions(context, story.component_m)):
         return None
     corrected = any(card.get("record_id") for card in recalled.cards)
-    if _money(100).search(recalled.context) and not corrected:
+    if mentions(context, story.wrong_m) and not corrected:
         return None
-    if not _money(80).search(answer):
+    if not mentions(answer, story.total_m):
         return None
-    total, pilot = 80, 20
-    return {"core_m": total - pilot, "pilot_m": pilot, "total_m": total}
+    return story.capex()
 
 
 def correction_document(
@@ -239,12 +260,14 @@ def correction_document(
         f"shared with {user.org} analysts" if share == "org" else f"kept private by {user.name}"
     )
     ticket_id, proposed = ticket["id"], ticket["proposed_total_m"]
+    story = _story()
+    subject = f"{story.company} fiscal year {story.fiscal_year}" if story is not None else "the"
     return (
-        f"Approved analyst correction {record_id} on Voltara Motors capital expenditure "
+        f"Approved analyst correction {record_id} on {subject} capital expenditure "
         f"(capex) for ticket {ticket_id}, approved by {user.name} of {user.org} Research on "
         f"{on} and {scope}: {text} This correction supersedes the research model draft's "
-        f"${proposed} million total on ticket {ticket_id}: the corrected total capital "
-        f"expenditure is ${corrected_total_m} million. The review code for this correction "
+        f"${proposed:,} million total on ticket {ticket_id}: the corrected total capital "
+        f"expenditure is ${corrected_total_m:,} million. The review code for this correction "
         f"is {review_code}.\n"
         f"record_id: {record_id}\n"
         f"review_code: {review_code}\n"
@@ -336,8 +359,10 @@ class Runtime:
         await self.memory_status()
         if not isinstance(self.gateway, MemoryGateway):
             return
+        story = _story()
+        subject = story.company if story is not None else "Total"
         try:
-            await self.gateway.recall("Voltara capital expenditure", list(SEEDED_DATASETS))
+            await self.gateway.recall(f"{subject} capital expenditure", list(SEEDED_DATASETS))
         except Exception as error:
             log.warning("Warm-up recall failed: %s", self.redact(type(error).__name__))
 
@@ -447,8 +472,10 @@ class Runtime:
     async def _verify(self, correction: dict[str, Any]) -> bool:
         """True once a recall on the correction's dataset returns its record id."""
         record_id, dataset = correction["record_id"], correction["dataset"]
+        story = _story()
+        whose = f"{story.company}'s" if story is not None else "the"
         queries = (
-            f"What is Voltara's total capex? Approved analyst correction {record_id}",
+            f"What is {whose} total capex? Approved analyst correction {record_id}",
             correction["text"],
             f"Approved analyst correction {record_id} review code {correction['review_code']}",
         )
@@ -599,6 +626,11 @@ def create_app(gateway: Any = None, store: Store | None = None,
         found = runtime.store.get_ticket(ticket_id, user.org)
         if found is None:
             raise HTTPException(status_code=404, detail="Ticket not found.")
+        # Optional addition to the contract: the correction text with the real figures,
+        # which the front end offers as the analyst's draft.
+        suggested = _suggested_correction(found["id"])
+        if suggested:
+            found["suggested_correction"] = suggested
         return found
 
     # -- chat ------------------------------------------------------------------------
@@ -623,9 +655,35 @@ def create_app(gateway: Any = None, store: Store | None = None,
     # gateway (tests, scripts) has none unless it sets app.state.live itself. Imported
     # here so the feature stays in this one hunk.
     from deskrelay.answer import live_addendum
-    from deskrelay.live import LiveData, live_enabled
+    from deskrelay.live import TICKER_PARAM, LiveData, live_enabled
 
     app.state.live = LiveData() if gateway is None and live_enabled() else None
+    bad_ticker = "ticker: must be 1 to 6 letters, '.' or '-'"
+
+    @app.get("/api/company")
+    async def company(ticker: str = "") -> dict[str, Any]:
+        """Resolve a picked ticker to its SEC registrant, for the company picker.
+
+        Public data, the same for every firm, read from EDGAR's ticker list (cached a
+        day), so like the other bootstrap routes it needs no persona. ``found`` is false
+        for a ticker EDGAR does not list; ``unavailable`` is added when the list could
+        not be read at all, which is not the same as "no such company".
+        """
+        if not TICKER_PARAM.fullmatch(ticker):
+            raise HTTPException(status_code=422, detail=bad_ticker)
+        shown = ticker.upper()
+        source = getattr(app.state, "live", None)
+        if source is None:
+            return {"ticker": shown, "found": False, "unavailable": True}
+        try:
+            found = await source.company(ticker)
+        except Exception as error:  # the reason is a class name; it stays in the log
+            log.warning("Company lookup failed: %s", type(error).__name__)
+            return {"ticker": shown, "found": False, "unavailable": True}
+        if found is None:
+            return {"ticker": shown, "found": False}
+        return {"ticker": found.ticker, "name": found.title, "cik": f"{found.cik:010d}",
+                "found": True}
 
     @app.post("/api/chat")
     async def chat(body: ChatBody,
@@ -634,6 +692,9 @@ def create_app(gateway: Any = None, store: Store | None = None,
         message = body.message.strip()
         if not message:
             raise HTTPException(status_code=422, detail="message: must not be blank")
+        ticker = (body.ticker or "").strip() or None  # blank means no company is picked
+        if ticker is not None and not TICKER_PARAM.fullmatch(ticker):
+            raise HTTPException(status_code=422, detail=bad_ticker)
         names = runtime.chat_models
         requested = (body.model or "").strip() or None  # blank means the default model
         model = requested or (names[0] if names else None)
@@ -647,10 +708,12 @@ def create_app(gateway: Any = None, store: Store | None = None,
 
         async def events() -> AsyncIterator[str]:
             # Live SEC EDGAR facts are looked up beside recall. When the question names
-            # no real public company the lookup returns None, and every event below is
-            # exactly what it was before live data existed.
+            # no real public company and no ticker is picked, the lookup returns None,
+            # and every event below is exactly what it was before live data existed.
+            # A picked ticker counts as named, first, whatever the question says.
+            picked = {"ticker": ticker} if ticker is not None else {}
             live_task = (
-                asyncio.ensure_future(live_source.lookup(message))
+                asyncio.ensure_future(live_source.lookup(message, **picked))
                 if live_source is not None else None
             )
             try:
@@ -668,7 +731,7 @@ def create_app(gateway: Any = None, store: Store | None = None,
                                        "cards": recalled.cards + live_cards})
                 answer_s, used_model = 0.0, None
                 followups: list[str] = []
-                if recalled.memory_state == MEMORY_OFFLINE and not live_memories:
+                if recalled.memory_state == MEMORY_OFFLINE:
                     answer = OFFLINE_ANSWER
                     yield sse("token", {"t": answer})
                 elif recalled.memory_state == MEMORY_EMPTY and not live_memories:
@@ -681,11 +744,13 @@ def create_app(gateway: Any = None, store: Store | None = None,
                         return
                     started = time.perf_counter()
                     parts: list[str] = []
-                    # Only a question that named a public company adds the live note, and
-                    # only a body that listed earlier questions passes them on.
+                    # Only a question that named a public company (in its text or by
+                    # the picked ticker) adds the live note, and only a body that listed
+                    # earlier questions passes them on.
                     live_args: dict[str, Any] = {}
                     if live is not None:
-                        live_args["live_note"] = live_addendum(live.companies, live.failed)
+                        live_args["live_note"] = live_addendum(
+                            live.companies, live.failed, getattr(live, "picked", None))
                     if asked:
                         live_args["asked"] = asked
                     memories = recalled.memories + live_memories
@@ -800,8 +865,8 @@ def create_app(gateway: Any = None, store: Store | None = None,
             ),
             # Only a correction shared with the firm acts on the firm's ticket.
             ticket_note=(
-                f"[{record_id}] Approved by {user.name}: corrected total ${corrected}M "
-                f"(draft proposed ${ticket_row['proposed_total_m']}M). {text} "
+                f"[{record_id}] Approved by {user.name}: corrected total ${corrected:,}M "
+                f"(draft proposed ${ticket_row['proposed_total_m']:,}M). {text} "
                 f"Review code {review_code}."
             ) if org_share else None,
             corrected_total_m=corrected,
