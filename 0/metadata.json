@@ -1,0 +1,54 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "01M9Y0RTW7V4G60YYTZ63N0WP6",
+  "session_id": "3441a205-869a-4245-947c-0bdad27c75f9",
+  "strategy": "manual-commit",
+  "created_at": "2026-12-15T23:31:58.927682Z",
+  "branch": "feat/suggestions",
+  "checkpoints_count": 1,
+  "save_step_count": 1,
+  "files_touched": [
+    "deskrelay/answer.py",
+    "deskrelay/app.py",
+    "deskrelay/followups.py",
+    "static/app.css",
+    "static/app.js",
+    "static/mock.js",
+    "tests/test_live.py"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-fable-5-2",
+  "turn_id": "4b8aeece84f9",
+  "compact_transcript_start": 0,
+  "token_usage": {
+    "input_tokens": 62,
+    "cache_creation_tokens": 180450,
+    "cache_read_tokens": 4091609,
+    "output_tokens": 90462,
+    "api_call_count": 31
+  },
+  "session_token_usage": {
+    "input_tokens": 62,
+    "cache_creation_tokens": 180450,
+    "cache_read_tokens": 4091609,
+    "output_tokens": 90462,
+    "api_call_count": 31
+  },
+  "redaction": {
+    "replacements": 2,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 0,
+      "key_context": 0,
+      "provider_token": 2,
+      "shell_stdin": 0
+    }
+  },
+  "session_metrics": {
+    "turn_count": 1
+  }
+}
