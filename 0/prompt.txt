@@ -1,0 +1,5 @@
+Apply ONLY these must-fix review items to static/app.js and static/app.css in this worktree, minimal edits, then run node --check static/app.js. Do not touch other files, do not commit. Be fast (under 6 minutes).
+1. renderTicket(): require ticket loaded: $.correctionText.disabled = !ticket || busy || settled || c.status==='failed'; $.approveBtn.disabled = !ticket || busy || settled || c.status==='failed' || !state.draft.trim();
+2. Replace the sticky healthOffline||evidenceOffline latch with a single state.memoryOffline set by the latest signal (refreshHealth sets it from health.memory==='offline'; renderEvidence sets it from evidence.memory_state==='offline'), plus state.currentEvidenceOffline controlling #evidenceOffline visibility.
+3. In loadTicket(): if ticket.status==='open' and state.correction.status==='remembered', call forgetCorrection(). In selectPersona(): reset state.draft = DEFAULT_CORRECTION and clear idle correction error.
+4. Ensure app.css has [hidden]{display:none !important;} and no external @import/font URLs.
