@@ -1,0 +1,67 @@
+DeskRelay backend FIX run from a Gemini 4 Carbon review (verdict MERGE-BLOCK). HARD limit: 10 minutes. Do NOT git commit/push. Never print/cat .env. unset OPENAI_API_KEY ANTHROPIC_API_KEY before running anything. Don't edit static/ or README.md. Fix these in deskrelay/app.py / answer.py (minimal, safe changes):
+1. Error payloads: never send raw exception text to clients (SSE error event, GET /api/corrections/{id} error, admin reset detail). Log redacted details server-side; send a generic message (e.g. "Answer model unavailable", "Memory write failed"). Use security.redact_secrets where text must be shown, and ensure redaction works even if settings failed to load.
+2. POST /api/admin/reset: besides loopback, require header X-Confirm-Reset: yes and reject if X-Forwarded-For / Forwarded / X-Real-IP present. Update scripts/seed.py to send the header.
+3. Ticket ordering: commit the R-17 ticket action only AFTER remember() and verification succeed (right before marking remembered); keep pending->committed idempotency so retries never duplicate notes and a failed correction never flips R-17 to approved.
+4. Static serving: replace app.mount("/", StaticFiles(html=True)) with app.mount("/static", StaticFiles(...)) plus @app.get("/") returning FileResponse(static/index.html), so /api/* unknown methods return JSON 405/404, not HTML. Check static/index.html references assets as /static/... (it should; if it uses relative paths that break, report it, don't edit).
+5. If quick: lifespan awaits the cancelled warm-up task before closing the gateway; reject create/retry correction with 409 while reset_lock is held; app import must not crash when .env is missing (lazy gateway or catch ConfigError -> memory offline).
+Then run on port 8010: seed, isolation_check, g2_check, e2e_api, pytest; fix until PASS; confirm / and /static/app.js return 200. Stop the server and reseed so the store is demo-ready (R-17 open). End with PASS/FAIL per script and what changed.
+
+---
+
+<task-notification>
+<task-id>biwxlirpr</task-id>
+<summary>Monitor event: "DeskRelay check chain steps (seed, isolation, g2, e2e, stop, reseed)"</summary>
+<event>16:44:50 seed exit=0 :: SEED: PASS
+16:45:04 isolation exit=0 :: ISOLATION CHECK: PASS
+16:45:08 g2 exit=0 :: G2 CHECK: PASS</event>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>b4wp53vag</task-id>
+<tool-use-id>toolu_01HdwmhcZBVpe91ZYLG7doLm</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-brown-deskrelay/f28d8888-c1b1-4388-9671-7647e86bc7b4/tasks/b4wp53vag.output</output-file>
+<status>failed</status>
+<summary>Background command "Start the DeskRelay server on port 8010" failed with exit code 144</summary>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>biwxlirpr</task-id>
+<summary>Monitor event: "DeskRelay check chain steps (seed, isolation, g2, e2e, stop, reseed)"</summary>
+<event>16:45:59 e2e exit=0 :: E2E: PASS</event>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>biwxlirpr</task-id>
+<summary>Monitor event: "DeskRelay check chain steps (seed, isolation, g2, e2e, stop, reseed)"</summary>
+<event>16:46:00 server stopped</event>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>bwkw9sby0</task-id>
+<tool-use-id>toolu_01SJ7e8V9w1HqFTVgVuwVwMd</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-brown-deskrelay/f28d8888-c1b1-4388-9671-7647e86bc7b4/tasks/bwkw9sby0.output</output-file>
+<status>completed</status>
+<summary>Background command "Run seed, isolation, g2 and e2e checks against port 8010, then stop the server and reseed if all pass" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>biwxlirpr</task-id>
+<tool-use-id>toolu_01MDUrsmS3rxpWGdJaUXsEVd</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-brown-deskrelay/f28d8888-c1b1-4388-9671-7647e86bc7b4/tasks/biwxlirpr.output</output-file>
+<status>completed</status>
+<summary>Monitor "DeskRelay check chain steps (seed, isolation, g2, e2e, stop, reseed)" stream ended</summary>
+<event>16:46:45 reseed exit=0 :: SEED: PASS
+R-17 status: open | corrected_total_m present: False
+16:46:45 end
+[exited with code 0]</event>
+</task-notification>
