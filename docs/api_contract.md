@@ -7,7 +7,7 @@ GET  /api/users             -> [{"id":"maya","name":"Maya Chen","org":"Northstar
 GET  /api/models            -> {"default":"gpt-4o-mini","models":["gpt-4o-mini", ...]}
 POST /api/chat              body {"message":str,"model":str?,"session_id":str?}
      -> text/event-stream. events:
-        event: evidence  data {"memory_state":"ok|empty|offline","cards":[{"dataset":"public_filings|northstar_brain|meridian_brain|<user>_private","source":str,"snippet":str,"record_id":str?}]}
+        event: evidence  data {"memory_state":"ok|empty|offline","cards":[{"dataset":"public_filings|northstar_brain|meridian_brain|<user>_private","source":str,"snippet":str,"text":str?,"record_id":str?}]}   (text: the whole evidence text the snippet is cut from)
         event: token     data {"t":str}
         event: done      data {"answer":str,"timing":{"recall_s":float,"answer_s":float},"capex":{"core_m":60,"pilot_m":20,"total_m":80}?}
         event: error     data {"message":str}

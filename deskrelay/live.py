@@ -580,6 +580,7 @@ class CompanyFacts:
         return {
             "dataset": DATASET, "source": f"{SOURCE} · {self.company.ticker}",
             "snippet": self.summary(), "live": True, "url": self.url, "links": self.links(),
+            "text": self.text(),  # every figure and filing, for the evidence dialog
         }
 
     def memory_card(self) -> dict[str, str]:

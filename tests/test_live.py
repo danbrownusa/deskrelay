@@ -302,6 +302,7 @@ class FormattingTests(unittest.TestCase):
         card = facts.evidence_card()
         self.assertEqual((card["dataset"], card["source"], card["live"]),
                          ("public_filings", "Live · SEC EDGAR · ZZFX", True))
+        self.assertEqual(card["text"], text)  # the whole card, for the evidence dialog
         self.assertEqual(card["url"], TEN_K)
         self.assertEqual(card["links"][0], {"label": "10-K filed 2031-02-20", "url": TEN_K})
         self.assertIn("revenue $44.50B", card["snippet"])

@@ -12,7 +12,8 @@ through ``MemoryGateway``; this module never imports cognee.
 Additions to the contract: ``POST /api/recall`` (the caller's raw scoped recall),
 ``GET /api/corrections`` (the caller's visible corrections) and the loopback-only
 ``POST /api/admin/reset`` (wipe and reseed the demo baseline; it needs the
-``X-Confirm-Reset: yes`` header and refuses a request that a proxy relayed).
+``X-Confirm-Reset: yes`` header and refuses a request that a proxy relayed). An evidence
+card also carries ``text``, the whole recalled text its ``snippet`` is cut from.
 
 A failure reaches a client as a fixed message. The exception text goes to the server
 log, redacted, and nowhere else.
@@ -35,10 +36,11 @@ from typing import Any, AsyncIterator, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.types import Scope
 
 from deskrelay.answer import NO_MEMORY_ANSWER, AnswerError, stream_answer
 from deskrelay.config import DEFAULT_DATA_DIR, REPO_ROOT, ConfigError, Settings, load_settings
@@ -53,6 +55,10 @@ log = logging.getLogger("deskrelay.app")
 
 STATIC_DIR = REPO_ROOT / "static"
 STORE_FILE = "deskrelay.sqlite"
+# The front end is revalidated on every load (a 304 when unchanged), so a browser never
+# runs an old index.html or asset against a new server. index.html also stamps its
+# assets with ?v=<build>.
+STATIC_CACHE_CONTROL = "no-cache"
 
 OFFLINE_ANSWER = (
     "Memory is offline, so I cannot answer from the firm's memory right now. "
@@ -185,10 +191,12 @@ def build_cards(contexts: list[Any], sources: list[Any]) -> list[dict[str, Any]]
             if source in seen:
                 return
             seen.add(source)
+            whole = (block or fallback).strip()
             card: dict[str, Any] = {
                 "dataset": label,
                 "source": source,
-                "snippet": _snippet(block or fallback),
+                "snippet": _snippet(whole),
+                "text": whole,  # nothing cut: what the evidence dialog shows
             }
             if record_id:
                 card["record_id"] = record_id
@@ -279,6 +287,15 @@ def correction_document(
 
 def sse(event: str, data: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+class RevalidatedStaticFiles(StaticFiles):
+    """``StaticFiles`` whose files (and their 304s) say ``Cache-Control: no-cache``."""
+
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = STATIC_CACHE_CONTROL
+        return response
 
 
 # --- runtime ---------------------------------------------------------------------------
@@ -940,7 +957,7 @@ def create_app(gateway: Any = None, store: Store | None = None,
         # Assets are served under /static and index.html at / only. Nothing is mounted
         # at "/", so an unknown /api path or method gets the router's JSON 404 or 405,
         # never a static-file response.
-        app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+        app.mount("/static", RevalidatedStaticFiles(directory=STATIC_DIR), name="static")
         index_file = STATIC_DIR / "index.html"
 
         @app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False,
@@ -948,7 +965,7 @@ def create_app(gateway: Any = None, store: Store | None = None,
         async def index() -> FileResponse:
             if not index_file.is_file():
                 raise HTTPException(status_code=404, detail="Not Found")
-            return FileResponse(index_file)
+            return FileResponse(index_file, headers={"Cache-Control": STATIC_CACHE_CONTROL})
 
     return app
 
