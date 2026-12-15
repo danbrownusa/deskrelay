@@ -1,0 +1,20 @@
+# secrets
+.env
+.env.*
+!.env.example
+# python
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+# cognee / app data
+.cognee_system/
+.data_storage/
+.cognee/
+cognee_data/
+data_store/
+*.sqlite
+*.db
+logs/
+.DS_Store
