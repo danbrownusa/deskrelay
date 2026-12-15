@@ -1,0 +1,49 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "01M9Y1NE2CETSHAA7XRRHWC2AS",
+  "strategy": "manual-commit",
+  "branch": "fix/ui-ticker-evidence",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "deskrelay/app.py",
+    "deskrelay/live.py",
+    "docs/api_contract.md",
+    "docs/live_data.md",
+    "static/app.css",
+    "static/app.js",
+    "static/index.html",
+    "static/picker.js",
+    "tests/test_api.py",
+    "tests/test_live.py"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 62,
+    "cache_creation_tokens": 212688,
+    "cache_read_tokens": 4745716,
+    "output_tokens": 94027,
+    "api_call_count": 31
+  },
+  "redaction": {
+    "replacements": 0,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 0,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}
