@@ -10,7 +10,7 @@
   'use strict';
 
   const query = new URLSearchParams(window.location.search);
-  const MOCK = query.get('mock') === '1' && !!window.DeskRelayMock;
+  const MOCK = false;  // the ?mock=1 demo mode (fake data) is removed: real EDGAR data only
 
   const TICKET_ID = 'R-17';
   const TICKET_ORG = 'Northstar';
@@ -42,7 +42,8 @@
     ],
     lock: ['M6 11h12a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1z', 'M8 11V8a4 4 0 0 1 8 0v3'],
     check: ['M5 12.5l4.5 4.5L19 7.5'],
-    alert: ['M12 4l9 16H3z', 'M12 10v4M12 17v.5']
+    alert: ['M12 4l9 16H3z', 'M12 10v4M12 17v.5'],
+    expand: ['M14 4h6v6', 'M20 4l-7 7', 'M10 20H4v-6', 'M4 20l7-7']
   };
   const DONUT_R = 56;
   const DONUT_CENTER = 80;
@@ -540,25 +541,89 @@
     return seen.length ? wrap : null;
   }
 
+  // The dataset label of a card, with the green dot of a live one.
+  function fillEvidenceLabel(node, info) {
+    node.replaceChildren(datasetLabel(info));
+    if (info.kind === 'live') node.prepend(el('span', { class: 'live-dot', 'aria-hidden': 'true' }));
+  }
+
+  function evidenceClass(base, card, info) {
+    return base + ' ev-' + info.kind + (info.kind === 'live' && card.error === true ? ' ev-live-error' : '');
+  }
+
   function buildEvidenceCard(card) {
     const c = card && typeof card === 'object' ? card : {};
     const info = cardInfo(c);
-    const live = info.kind === 'live';
-    const top = el('div', { class: 'ev-top' },
-      el('span', { class: 'ev-label' },
-        live ? el('span', { class: 'live-dot', 'aria-hidden': 'true' }) : null,
-        datasetLabel(info)));
+    const source = str(c.source) || 'Unknown source';
+    const label = el('span', { class: 'ev-label' });
+    fillEvidenceLabel(label, info);
+    const top = el('div', { class: 'ev-top' }, label);
     if (str(c.record_id)) top.appendChild(el('span', { class: 'ev-id', text: c.record_id }));
+    top.appendChild(icon('expand', 'icon-xs ev-expand'));
+    // The card shows three lines; this button covers it (the filing links stay above it)
+    // and opens the whole text. A real button: Enter and Space work without more code.
+    const open = el('button', {
+      type: 'button', class: 'ev-open', 'aria-haspopup': 'dialog', 'aria-label': 'Show full evidence: ' + source
+    });
+    open.addEventListener('click', function () { openEvidence(c, open); });
     return el(
       'div',
-      { class: 'ev ev-' + info.kind + (live && c.error === true ? ' ev-live-error' : ''), title: str(c.dataset) },
+      { class: evidenceClass('ev', c, info), title: str(c.dataset) },
+      open,
       el('span', { class: 'ev-tile' }, icon(info.iconName)),
       el('div', { class: 'ev-body' },
         top,
-        el('div', { class: 'ev-source', text: str(c.source) || 'Unknown source' }),
+        el('div', { class: 'ev-source', text: source }),
         el('div', { class: 'ev-snippet', text: str(c.snippet) }),
-        live ? buildLiveLinks(c) : null)
+        info.kind === 'live' ? buildLiveLinks(c) : null)
     );
+  }
+
+  /* The evidence dialog: the whole text of one card, its source and its filing links. */
+
+  let evidenceOpener = null;   // the card button to give the focus back to
+  let backdropPress = false;   // a press that began on the dialog's backdrop
+
+  function openEvidence(card, opener) {
+    const modal = $.evidenceModal;
+    const info = cardInfo(card);
+    modal.className = evidenceClass('ev-modal', card, info);
+    fillEvidenceLabel($.evidenceModalLabel, info);
+    $.evidenceModalId.textContent = str(card.record_id);
+    $.evidenceModalTitle.textContent = str(card.source) || 'Unknown source';
+    // `text` is the whole evidence when the server sends it; a snippet is never cut here.
+    $.evidenceModalText.textContent =
+      str(card.text) || str(card.snippet) || 'No text was returned for this evidence.';
+    const links = buildLiveLinks(card);  // SEC links only, each in a new tab
+    $.evidenceModalLinks.replaceChildren();
+    if (links) $.evidenceModalLinks.appendChild(links);
+    $.evidenceModalLinks.hidden = !links;
+    evidenceOpener = opener || null;
+    backdropPress = false;
+    if (!modal.open) modal.showModal();  // modal: focus moves in and stays in; Escape closes
+    $.evidenceModalText.scrollTop = 0;
+  }
+
+  function onBackdrop(event) {
+    const box = $.evidenceModal.getBoundingClientRect();
+    return event.target === $.evidenceModal && (
+      event.clientX < box.left || event.clientX > box.right ||
+      event.clientY < box.top || event.clientY > box.bottom);
+  }
+
+  function bindEvidenceModal() {
+    const modal = $.evidenceModal;
+    $.evidenceModalClose.addEventListener('click', function () { modal.close(); });
+    // Only a press that both starts and ends on the backdrop closes, so dragging a text
+    // selection out of the dialog does not.
+    modal.addEventListener('pointerdown', function (event) { backdropPress = onBackdrop(event); });
+    modal.addEventListener('click', function (event) {
+      if (backdropPress && onBackdrop(event)) modal.close();
+    });
+    modal.addEventListener('close', function () {
+      if (evidenceOpener && evidenceOpener.isConnected) evidenceOpener.focus();
+      evidenceOpener = null;
+    });
   }
 
   function renderEvidence(evidence) {
@@ -1241,7 +1306,8 @@
       'donutPilotPct', 'evidenceOffline', 'evidenceCount', 'evidenceList', 'ticketCard', 'ticketTitle',
       'ticketStatus', 'ticketStatusText', 'ticketLocked', 'ticketTotals', 'ticketProposed', 'ticketCorrected',
       'ticketCorrectedLabel', 'ticketNotes', 'correctionText', 'approveBtn', 'approveLabel', 'visibilityText',
-      'ticketMemory'
+      'ticketMemory', 'evidenceModal', 'evidenceModalLabel', 'evidenceModalId', 'evidenceModalTitle',
+      'evidenceModalText', 'evidenceModalLinks', 'evidenceModalClose'
     ].forEach(function (id) {
       $[id] = document.getElementById(id);
     });
@@ -1304,6 +1370,7 @@
       renderTicket();
     });
     $.approveBtn.addEventListener('click', approveCorrection);
+    bindEvidenceModal();
   }
 
   function init() {

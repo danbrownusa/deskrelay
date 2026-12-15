@@ -73,7 +73,8 @@ flow is exactly what it was: same events, same canned answers, no request to the
 
 - `evidence.cards[]`: live cards are appended after the memory cards with
   `dataset: "public_filings"`, `source: "Live · SEC EDGAR · NVDA"`, `snippet`, and the
-  new fields `live: true`, `url`, `links: [{label, url}]`. When EDGAR fails or times
+  new fields `live: true`, `url`, `links: [{label, url}]`, and `text` (every figure
+  and filing, which the evidence dialog shows in full). When EDGAR fails or times
   out there is one card with `live: true, error: true` and the snippet
   `Live SEC data unavailable right now (timeout/unreachable); answering from memory only.`
 - `evidence.memory_state` still describes memory only.

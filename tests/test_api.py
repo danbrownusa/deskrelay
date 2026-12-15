@@ -10,6 +10,7 @@ Run from the repo root:  ~/deskrelay-venv/bin/python -m unittest discover -s tes
 from __future__ import annotations
 
 import json
+import re
 import sys
 import tempfile
 import time
@@ -403,6 +404,56 @@ class ApiTests(unittest.TestCase):
                 wrong_method = client.delete("/api/users")
                 self.assertEqual(wrong_method.status_code, 405)
                 self.assertIn("detail", wrong_method.json())
+
+    def test_the_front_end_is_revalidated_on_every_load(self) -> None:
+        # The app under test serves the repository's own static directory.
+        for path in ("/", "/static/index.html", "/static/app.js", "/static/picker.js",
+                     "/static/app.css", "/static/app.js?v=20261215b"):
+            for method in ("GET", "HEAD"):
+                response = self.client.request(method, path)
+                self.assertEqual((method, path, response.status_code), (method, path, 200))
+                self.assertEqual(response.headers["cache-control"], "no-cache", (method, path))
+        # An unchanged asset is a 304, which still says to revalidate next time.
+        etag = self.client.get("/static/app.js").headers["etag"]
+        unchanged = self.client.get("/static/app.js", headers={"If-None-Match": etag})
+        self.assertEqual(unchanged.status_code, 304)
+        self.assertEqual(unchanged.headers["cache-control"], "no-cache")
+        # API responses keep their own policy.
+        self.assertEqual(self.client.get("/api/users").headers["cache-control"], "no-store")
+
+    def test_index_stamps_its_assets_and_lists_every_preset_company(self) -> None:
+        page = self.client.get("/").text
+        self.assertNotIn("mock.js", page)  # no fake-data demo mode ships
+        stamps = set()
+        for asset in ("app.css", "picker.js", "app.js"):
+            found = re.search(rf'"/static/{re.escape(asset)}\?v=([0-9A-Za-z]+)"', page)
+            self.assertIsNotNone(found, f"{asset} has no ?v= build stamp")
+            stamps.add(found.group(1))
+        self.assertEqual(len(stamps), 1, "every asset carries the same build stamp")
+        # The picker lists all seven presets itself; a datalist would filter them by the
+        # input's value and show only the current company.
+        self.assertNotIn("<datalist", page)
+        presets = re.findall(r'role="option"[^>]*data-ticker="([A-Z]+)" data-name="([^"]+)"', page)
+        self.assertEqual(presets, [
+            ("AAPL", "Apple"), ("MSFT", "Microsoft"), ("NVDA", "NVIDIA"), ("AMZN", "Amazon"),
+            ("GOOGL", "Alphabet"), ("TSLA", "Tesla"), ("META", "Meta"),
+        ])
+        # The evidence dialog is in the page, and the policy still allows no inline code.
+        self.assertIn('id="evidenceModal" role="dialog" aria-modal="true"', page)
+        self.assertNotIn("unsafe-inline", page)
+        self.assertIsNone(re.search(r"<script(?![^>]*\bsrc=)|<style|\sstyle=|\son[a-z]+=", page))
+
+    def test_an_evidence_card_carries_its_whole_text_beside_the_cut_snippet(self) -> None:
+        long_note = "# Filing note\n" + " ".join(f"Sentence {n} of the filing note." for n in range(60))
+        self.gateway.memory = {"public_filings": [long_note]}
+        card = self.chat("maya")[0][1]["cards"][0]
+        self.assertLessEqual(len(card["snippet"]), 280)
+        self.assertTrue(card["snippet"].endswith("…"))
+        self.assertEqual(card["text"], long_note)  # every line, nothing cut
+        recalled = self.client.post(
+            "/api/recall", headers=self.as_user("maya"), json={"query": QUESTION}
+        ).json()
+        self.assertEqual(recalled["cards"][0]["text"], long_note)
 
     # -- capex summary -----------------------------------------------------------------
 

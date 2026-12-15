@@ -7,10 +7,10 @@
   <meta name="referrer" content="no-referrer">
   <title>DeskRelay — Company Brain</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Cpath d='M9 9l7 7-7 7M17 9l7 7-7 7' fill='none' stroke='white' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/app.css">
-  <script src="/static/mock.js" defer></script>
-  <script src="/static/picker.js" defer></script>
-  <script src="/static/app.js" defer></script>
+  <!-- ?v= is the build stamp: bump it on every front-end change so no browser keeps an old file. -->
+  <link rel="stylesheet" href="/static/app.css?v=20261215b">
+  <script src="/static/picker.js?v=20261215b" defer></script>
+  <script src="/static/app.js?v=20261215b" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -64,16 +64,22 @@
         <div class="ticker-picker" id="tickerPicker" data-state="idle">
           <span class="ticker-picker-status" id="tickerStatus" role="status" aria-live="polite">MSFT</span>
           <label class="ticker-picker-label" for="tickerInput">Company</label>
-          <input class="ticker-picker-input" id="tickerInput" type="text" list="tickerPresets" value="MSFT" maxlength="6" placeholder="Ticker" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-describedby="tickerStatus">
-          <datalist id="tickerPresets">
-            <option value="AAPL" label="Apple"></option>
-            <option value="MSFT" label="Microsoft"></option>
-            <option value="NVDA" label="NVIDIA"></option>
-            <option value="AMZN" label="Amazon"></option>
-            <option value="GOOGL" label="Alphabet"></option>
-            <option value="TSLA" label="Tesla"></option>
-            <option value="META" label="Meta"></option>
-          </datalist>
+          <div class="ticker-combo" id="tickerCombo">
+            <input class="ticker-picker-input" id="tickerInput" type="text" value="MSFT" maxlength="6" placeholder="Ticker" autocomplete="off" autocapitalize="characters" spellcheck="false" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="tickerMenu" aria-autocomplete="none" aria-describedby="tickerStatus">
+            <button type="button" class="ticker-picker-toggle" id="tickerToggle" tabindex="-1" aria-label="Show company presets" aria-haspopup="listbox" aria-expanded="false" aria-controls="tickerMenu">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+            </button>
+            <!-- Presets only: every one is always listed, and any other ticker can be typed. -->
+            <ul class="ticker-menu" id="tickerMenu" role="listbox" aria-label="Company presets" hidden>
+              <li class="ticker-option" id="tickerOptAAPL" role="option" aria-selected="false" data-ticker="AAPL" data-name="Apple"><span class="ticker-option-symbol">AAPL</span><span class="ticker-option-name">Apple</span></li>
+              <li class="ticker-option" id="tickerOptMSFT" role="option" aria-selected="false" data-ticker="MSFT" data-name="Microsoft"><span class="ticker-option-symbol">MSFT</span><span class="ticker-option-name">Microsoft</span></li>
+              <li class="ticker-option" id="tickerOptNVDA" role="option" aria-selected="false" data-ticker="NVDA" data-name="NVIDIA"><span class="ticker-option-symbol">NVDA</span><span class="ticker-option-name">NVIDIA</span></li>
+              <li class="ticker-option" id="tickerOptAMZN" role="option" aria-selected="false" data-ticker="AMZN" data-name="Amazon"><span class="ticker-option-symbol">AMZN</span><span class="ticker-option-name">Amazon</span></li>
+              <li class="ticker-option" id="tickerOptGOOGL" role="option" aria-selected="false" data-ticker="GOOGL" data-name="Alphabet"><span class="ticker-option-symbol">GOOGL</span><span class="ticker-option-name">Alphabet</span></li>
+              <li class="ticker-option" id="tickerOptTSLA" role="option" aria-selected="false" data-ticker="TSLA" data-name="Tesla"><span class="ticker-option-symbol">TSLA</span><span class="ticker-option-name">Tesla</span></li>
+              <li class="ticker-option" id="tickerOptMETA" role="option" aria-selected="false" data-ticker="META" data-name="Meta"><span class="ticker-option-symbol">META</span><span class="ticker-option-name">Meta</span></li>
+            </ul>
+          </div>
         </div>
       </div>
 
@@ -190,5 +196,20 @@
       </section>
     </aside>
   </main>
+
+  <!-- The whole text of one evidence card (static/app.js fills it; opened with showModal). -->
+  <dialog class="ev-modal" id="evidenceModal" role="dialog" aria-modal="true" aria-labelledby="evidenceModalTitle">
+    <div class="ev-modal-head">
+      <div class="ev-modal-heading">
+        <div class="ev-top"><span class="ev-label" id="evidenceModalLabel"></span><span class="ev-id" id="evidenceModalId"></span></div>
+        <h2 class="ev-modal-title" id="evidenceModalTitle"></h2>
+      </div>
+      <button type="button" class="ev-modal-close" id="evidenceModalClose" aria-label="Close evidence">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="ev-modal-text" id="evidenceModalText" tabindex="0" role="document" aria-label="Evidence text"></div>
+    <div class="ev-modal-links" id="evidenceModalLinks" hidden></div>
+  </dialog>
 </body>
 </html>
