@@ -1,0 +1,73 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "01M9XZKB2T9Z2XD5YD6QR12AAG",
+  "strategy": "manual-commit",
+  "branch": "feat/real-data",
+  "checkpoints_count": 1,
+  "files_touched": [
+    ".env.example",
+    "README.md",
+    "data/meridian/note_M-8.md",
+    "data/northstar/jira_R-17.md",
+    "data/northstar/model_draft_voltara_capex.md",
+    "data/public/voltara_10q_excerpt.md",
+    "deskrelay/app.py",
+    "deskrelay/edgar_seed.py",
+    "deskrelay/seed.py",
+    "deskrelay/store.py",
+    "docs/consensus_plan.md",
+    "docs/decisions.md",
+    "docs/demo_script.md",
+    "scripts/e2e_api.py",
+    "scripts/g1_ask.py",
+    "scripts/g1_load.py",
+    "scripts/g2_check.py",
+    "scripts/isolation_check.py",
+    "scripts/seed.py",
+    "static/app.js",
+    "static/index.html",
+    "static/mock.js",
+    "tests/test_api.py",
+    "tests/test_edgar_seed.py",
+    "tests/test_memory_gateway.py",
+    "tests/test_security.py"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 68,
+    "cache_creation_tokens": 378655,
+    "cache_read_tokens": 8448179,
+    "output_tokens": 172807,
+    "api_call_count": 34,
+    "subagent_tokens": {
+      "input_tokens": 48,
+      "cache_creation_tokens": 162619,
+      "cache_read_tokens": 6327041,
+      "output_tokens": 77761,
+      "api_call_count": 22
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 8,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 6,
+      "credentialed_uri": 0,
+      "entropy": 2,
+      "key_context": 0,
+      "provider_token": 2,
+      "shell_stdin": 0
+    }
+  }
+}

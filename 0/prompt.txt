@@ -1,0 +1,62 @@
+Context: DeskRelay hackathon app (FastAPI, Python 3.11 venv ~/deskrelay-venv, Cognee memory). Dan's rules: never print/commit secrets (.env is a gitignored symlink; leave it), do NOT run git commit/merge/push (leave changes uncommitted, the coordinator commits), do not touch other worktrees (~/deskrelay, ~/deskrelay-main, ~/deskrelay-fe, ~/deskrelay-sec, and the sibling worktree of another feature) or ports 8000/8010. The Mac filesystem is case-insensitive: no file names differing only by case. API contract ~/deskrelay-shared/api_contract.md is frozen: only ADD optional fields. SEC EDGAR needs header User-Agent "DeskRelay hackathon demo inquestllc@gmail.com", no key; endpoints https://www.sec.gov/files/company_tickers.json, https://data.sec.gov/api/xbrl/companyfacts/CIK##########.json, https://data.sec.gov/submissions/CIK##########.json. HARD TIME LIMIT: you have ~14 minutes total; work fast, write code directly, don't over-explore. Three Fable agents work in parallel on separate worktrees; stay strictly within your assignment's files so merges are clean.
+SCOPE POLICY FROM DAN: NO fake/made-up financial data anywhere. Only real data from EDGAR.
+
+YOUR ASSIGNMENT (B: remove all fiction, real-company story seeded from live EDGAR), worktree ~/deskrelay-real (branch feat/real-data, off the same base as agent A; A owns deskrelay/live.py, the /api/chat handler hunk in app.py, answer.py, evidence-card rendering in static/app.js, tests/test_live.py; do not edit those hunks; do not import deskrelay.live, write your own tiny EDGAR fetch in deskrelay/edgar_seed.py using httpx/urllib already installed).
+Task:
+1. Remove the fictional company 'Voltara' and all its fabricated filings/numbers (and 'Voltara' fixed 60/20/80/100 numbers) from: data/, deskrelay/seed.py, scripts/*.py (seed, isolation_check, g2_check, e2e_api, g1_*), static/ (mock mode ?mock=1, copy, sample prompts), README.md, SECURITY.md, docs/ (demo script, decisions, timings), tests/*, anything else. 'grep -ri voltara' on the tree must return nothing when done (note: git history keeps it; a local tag pre-real-data already exists as fallback).
+2. Choose a REAL company with a clear capex line where a double-count is plausible, using real EDGAR XBRL facts (check Microsoft CIK0000789019 us-gaap PaymentsToAcquirePropertyPlantAndEquipment FY ended 2026-06-30 ~ $115.9B and FY2025 $64.6B; NVIDIA CIK0001045810 PaymentsToAcquireProductiveAssets FY end 2026-01-25 $6.04B; Tesla CIK0001318605 PP&E payments FY2025 $8.527B). Inspect the real XBRL for a total capex figure that has a related component/sub-line concept actually reported (e.g. finance lease / construction-in-progress / intangible / a specific segment or 'of which' concept) so the story is: the firm's model draft adds the component ON TOP of a total that already includes it => double count (total + component). Both numbers must be real EDGAR values pulled live. If no clean component concept exists, use two real reported concepts where a plausible analyst error is adding PaymentsToAcquirePropertyPlantAndEquipment to PaymentsToAcquireProductiveAssets/ intangible payments that are already in the total; document the exact concepts. Pick one company and commit to it (pass back: ticker, fiscal period, the real total, the real component, the wrong double-counted sum, accession and filing URLs).
+3. The shared public dataset (public_filings) must be seeded from LIVE EDGAR facts at seed time (new deskrelay/edgar_seed.py: fetch companyfacts+submissions for the chosen company, render a text doc such as an excerpt of the cash-flow facts with concept names, fiscal period, accession number, filing date and source URLs; plus optionally a few other real metrics), not hardcoded numbers. Cache the fetched doc to data/public/edgar_<ticker>.json (generated artifact, fine to be committed so the demo works if EDGAR is down; with fetched_at timestamp) and fall back to that cache if the live fetch fails. The Northstar private note/model draft (the double-counted wrong sum) and the R-17 ticket (proposed vs corrected totals) are generated from the same real facts at seed time (templates with real numbers filled in programmatically; the narrative scaffolding words are fine, the numbers are real). Meridian's private note must also use real facts (a different, true note about the same company, e.g. its own view) and must NOT be retrievable by Northstar users and vice versa. Northstar/Meridian tenants and the R-17 ticket stay as workflow/app users.
+4. Keep the memory story intact on the real company: the model plausibly double counts (pre-correction answer from Northstar brain's draft); Maya (Northstar) corrects and shares; Ben (Northstar) recalls the correction in a fresh session; Omar (Meridian) does not see it. Update policy/app code that hardcodes the capex 60/20/80 contract (capex_summary / 'capex' done-event field): keep the field names core_m/pilot_m/total_m (contract frozen) but fill them from the real numbers in $ millions generated at seed time (e.g. core_m = total excluding component, pilot_m = component, total_m = total) and make code derive them rather than literal constants. Question text, sample prompts and the demo script should reference the real company (e.g. "What was <Company>'s total capex in FY20XX?"). Also add sample prompt chips 'What was NVIDIA's capex last fiscal year?' and 'Compare Apple's revenue and cash' to the front-end sample prompt area (live-data prompts, handled by agent A's backend).
+5. Update tests/test_*.py, scripts/isolation_check.py, scripts/g2_check.py, scripts/e2e_api.py, scripts/seed.py and the front-end mock mode (?mock=1) to the real company and real numbers (mock numbers may be the cached real values from data/public/edgar_<ticker>.json). Tests must run offline (use the cached edgar json). Run ~/deskrelay-venv/bin/python -m pytest -q and scripts/secret_check.py; fix failures. Scripts that need Cognee/OpenAI can't run in your sandbox if memory isn't available, so make sure they at least import/compile (python -m py_compile) and the offline parts pass.
+6. Finish with a short summary: the chosen company, real numbers (total, component, wrong sum, accession), files changed, test results, remaining TODOs.
+
+---
+
+<task-notification>
+<task-id>ab12ec443b8c4b2ca</task-id>
+<tool-use-id>toolu_01VNuzrKVDmofATrip5ER7wj</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-brown-deskrelay-real/b9aeb3bf-f4c9-4ef3-9dd6-9cbe93b8cadc/tasks/ab12ec443b8c4b2ca.output</output-file>
+<status>completed</status>
+<summary>Agent "Update scripts to real story" finished</summary>
+<note>A task-notification fires each time this agent stops with no live background children of its own. The user can send it another message and resume it, so the same task-id may notify more than once.</note>
+<result>Task: make the scripts take every story string and figure from the cached EDGAR facts via `deskrelay/edgar_seed.py`. Done by edit only; nothing was run or compiled.
+
+**Changed:** `scripts/isolation_check.py`, `g2_check.py`, `e2e_api.py`, `g1_ask.py`, `g1_load.py`, and the docstring of `seed.py`. `g1_proof.sh` needed no edit.
+
+**Not data-driven:** only the contract key `pilot_m` in `e2e_api.py`.
+
+**Unsure:**
+- **G1 may fail:** `ticket_doc()` now states the draft's proposed (wrong) total and G1 loads it into `northstar_brain`. The answer may lead with that figure and omit the first quarter, which `g1_ask.py` requires. The old ticket file carried no figure.
+- **Missing cache:** isolation, g2 and e2e load the story at import; without a cache they print their FAIL line and exit 1 (`g1_ask.py` exits 2).
+- **`$` required:** `mentions` needs a `$` before the number; the old G1 regex did not.
+- **e2e and the cache:** it reads this checkout's cache, so a server on another checkout can mismatch.</result>
+<usage><subagent_tokens>309484</subagent_tokens><tool_uses>33</tool_uses><duration_ms>313577</duration_ms></usage>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>ad88d552d6c87bf38</task-id>
+<tool-use-id>toolu_01QJ4W1CA5B2rsgySiqXQUH9</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-brown-deskrelay-real/b9aeb3bf-f4c9-4ef3-9dd6-9cbe93b8cadc/tasks/ad88d552d6c87bf38.output</output-file>
+<status>completed</status>
+<summary>Agent "Rewrite docs for real story" finished</summary>
+<note>A task-notification fires each time this agent stops with no live background children of its own. The user can send it another message and resume it, so the same task-id may notify more than once.</note>
+<result>Docs slice done: fictional company and its figures removed from the docs, the Microsoft/EDGAR story described in words only, no dollar amounts anywhere.
+
+**Changed**
+- `README.md`: intro, datasets table, G1 section, API field notes, demo steps, repo layout, a new "Real data from SEC EDGAR" section, and seed/test-cache notes in Setup.
+- `docs/demo_script.md`: new question; correction text comes from the pre-filled box; a cue table mapping [total], [first quarter] and [double count] to the `edgar_seed` output.
+- `docs/decisions.md`: D5 reworded; new D8 entry.
+- `docs/consensus_plan.md`: affected lines reworded, with a dated note that it was edited after lock.
+
+**Left on purpose**
+- `SECURITY.md` and `docs/demo_timings.md` are untouched (no mentions).
+- Contract names `pilot_m` and `pilot_label`, "$ millions" as a unit, and "synthetic analyst conversation" in the plan.
+
+**For you to check**
+- README and D8 say the old `data/*.md` files are gone.
+- README's G1 text assumes the scripts fork switches `g1_load.py` and `g1_ask.py` to the story; they were unchanged when I looked.
+- D8 records that the change was unverified against live EDGAR.</result>
+<usage><subagent_tokens>325950</subagent_tokens><tool_uses>48</tool_uses><duration_ms>317598</duration_ms></usage>
+</task-notification>

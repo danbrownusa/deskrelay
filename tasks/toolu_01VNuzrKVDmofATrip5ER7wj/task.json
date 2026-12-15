@@ -1,0 +1,23 @@
+{
+  "tool_use_id": "toolu_01VNuzrKVDmofATrip5ER7wj",
+  "agent_id": "ab12ec443b8c4b2ca",
+  "subagent_type": "fork",
+  "task_description": "Update scripts to real story",
+  "files": [
+    "scripts/e2e_api.py",
+    "scripts/g1_ask.py",
+    "scripts/g1_load.py",
+    "scripts/g2_check.py",
+    "scripts/isolation_check.py",
+    "scripts/seed.py"
+  ],
+  "token_usage": {
+    "input_tokens": 22,
+    "cache_creation_tokens": 73301,
+    "cache_read_tokens": 2771775,
+    "output_tokens": 36442,
+    "api_call_count": 10
+  },
+  "started_at": "2026-12-15T16:57:58.627352-06:00",
+  "completed_at": "2026-12-15T17:03:12.104809-06:00"
+}

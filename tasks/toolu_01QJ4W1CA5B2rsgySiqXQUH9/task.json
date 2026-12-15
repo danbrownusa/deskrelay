@@ -1,0 +1,21 @@
+{
+  "tool_use_id": "toolu_01QJ4W1CA5B2rsgySiqXQUH9",
+  "agent_id": "ad88d552d6c87bf38",
+  "subagent_type": "fork",
+  "task_description": "Rewrite docs for real story",
+  "files": [
+    "README.md",
+    "docs/consensus_plan.md",
+    "docs/decisions.md",
+    "docs/demo_script.md"
+  ],
+  "token_usage": {
+    "input_tokens": 26,
+    "cache_creation_tokens": 89318,
+    "cache_read_tokens": 3555266,
+    "output_tokens": 41319,
+    "api_call_count": 12
+  },
+  "started_at": "2026-12-15T16:58:14.316115-06:00",
+  "completed_at": "2026-12-15T17:03:31.839138-06:00"
+}
