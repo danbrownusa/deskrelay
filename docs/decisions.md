@@ -64,3 +64,76 @@ Prior checkpoint, G1 scaffolding (MemoryGateway, Voltara sources, load/ask scrip
   that context, and makes no model call when memory returned nothing. Live writes use
   `remember(self_improvement=False)`.
 - **Checkpoint:** TBD
+
+## D4. Identity and scope are decided on the server; private datasets start missing (2026-12-15)
+
+- **Tried:** G1 seeded a placeholder line into every private dataset so none started
+  empty, and named private datasets `user_<name>`. The API contract (frozen 1:55 PT)
+  names them `<user>_private`.
+- **Learned:** Placeholders came back as evidence ("This dataset is the private memory
+  of Maya...") on every question, which is noise on a card. A dataset that does not
+  exist is already an ordinary recall outcome in `MemoryGateway`, not a failure.
+- **Changed:** `deskrelay/policy.py` maps the `X-User` header to a user and derives the
+  tenant and the three readable datasets from it (public, own firm, own private);
+  nothing a client sends names a dataset, and unknown users get 401. The store keeps
+  `user_<name>`; the API shows `<user>_private`. Private datasets are no longer seeded:
+  they report `empty` until their owner keeps a note. Chat reports `memory_state`
+  `ok` when any dataset returned context, `empty` when none did, `offline` on any
+  gateway failure. `session_id` is accepted and never passed to Cognee.
+- **Checkpoint:** TBD
+
+## D5. Answer procedure: firm memory before the filing, corrections before both (2026-12-15)
+
+- **Tried:** One paragraph of precedence rules in the answer prompt (correction, then
+  firm draft, then filing), with the datasets' context in recall order.
+- **Learned:** Before any correction, gpt-4o-mini answered $80M for Maya: it reconciled
+  the Northstar model draft against the filing by itself, so the double-count the demo
+  is about never appeared. Reproduced on the first live run.
+- **Changed:** The prompt is now three ordered steps with "stop at the first that
+  applies": an approved correction (a passage with a `record_id`) governs; otherwise
+  the firm's own working figure is the answer, with the draft's arithmetic shown and one
+  sentence on what the filing states; otherwise the filing. The context puts firm
+  memory first and opens with a line the server derives from recall itself: which
+  correction record ids came back, or `none`. Measured after the change: Maya (twice)
+  and Ben got $100M before the correction, Ben got $80M including the $20M pilot with
+  the record id and review code after it, and Omar got the filing's $80M throughout.
+  The `capex` object in `done` is sent only for that reconciled answer: the evidence
+  holds the filing's $80M and $20M, the answer states $80M, and no uncorrected draft
+  governs.
+- **Checkpoint:** TBD
+
+## D6. A correction is `remembered` only after a recall returns it (2026-12-15)
+
+- **Tried:** Treating a correction as done when `remember` returns.
+- **Learned:** Two stores are written, SQLite (ticket R-17) and Cognee, and either can
+  fail alone. A retry after a Cognee failure must not approve the ticket twice, and a
+  write that cannot be recalled is no use to the next analyst.
+- **Changed:** `POST /api/corrections` records the correction and a ticket action keyed
+  by `record_id` in state `pending`, in one SQLite transaction, and returns 202. A
+  background task then (1) applies the ticket action and flips it to `committed` in one
+  transaction, (2) calls `remember(self_improvement=False)` once and records the write,
+  (3) recalls from that dataset and sets `remembered` only if the record id comes back,
+  else `failed`. Retry resumes at the first step not yet recorded and is a no-op for a
+  remembered record. Only a correction shared with the firm acts on the ticket, and only
+  Northstar users may share to the firm. The remembered text is one prose block (the
+  analyst's text is collapsed to one line so it cannot forge fields) followed by
+  `record_id`, `review_code`, `corrects`, `corrected_total_m` and `date` lines.
+  Measured: approve to remembered took 10.9 s, 9.7 s and 7.6 s on the first three live
+  runs, under the plan's 12 s line each time.
+- **Checkpoint:** TBD
+
+## D7. One process owns the stores: reset and checks go through the server (2026-12-15)
+
+- **Tried:** Planning the isolation, G2 and end-to-end checks as scripts that open the
+  Cognee stores themselves, like the G1 scripts.
+- **Learned:** The embedded stores belong to one process at a time, and the demo keeps
+  the API server running. `cognee.forget(dataset=...)` deletes one dataset in place
+  (3 to 5 s each, measured), and the dataset can be written again straight after.
+- **Changed:** The checks drive the running server over HTTP. Three additions to the
+  contract support them: `POST /api/recall` (the caller's raw scoped recall, no model),
+  `GET /api/corrections` (the caller's visible corrections) and `POST /api/admin/reset`
+  (forget every dataset, reseed, reset the ticket store; loopback clients only, off with
+  `DESKRELAY_DISABLE_RESET=1`). `scripts/seed.py` uses the endpoint when a server is up
+  and otherwise wipes the store files and seeds in its own process. The outage cases in
+  `scripts/g2_check.py` run the app in-process with a stand-in gateway.
+- **Checkpoint:** TBD
