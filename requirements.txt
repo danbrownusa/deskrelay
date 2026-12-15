@@ -1,3 +1,5 @@
 # DeskRelay runtime dependencies (Python 3.11). Pinned to the versions the G1 proof ran on.
 cognee==1.6.13
 python-dotenv==1.2.4
+# Installed with cognee; pinned here because deskrelay/answer.py calls it directly.
+litellm==1.113.5

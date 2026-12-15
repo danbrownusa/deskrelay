@@ -1,31 +1,61 @@
 """DeskRelay runtime configuration.
 
-Loads ``.env``, maps ``GEMINI_API_KEY`` onto the variables Cognee reads, and points
-Cognee's storage at ``DESKRELAY_DATA_DIR`` so memory persists on disk between
-processes. This module never imports cognee (only ``deskrelay.memory`` does) and
-never prints or logs key values.
+``.env`` at the repo root is the source of truth. It is loaded into the process
+environment with override, so a value in the file wins over the same variable
+already set in the shell. Cognee applies the same precedence when it loads the file
+at import, so the app and Cognee always agree. Every provider setting comes from
+that file: nothing in this module names a provider or a model, and switching
+provider is an ``.env`` edit (``.env.example`` lists the variables).
+
+This module also points Cognee's storage at ``DESKRELAY_DATA_DIR`` so memory
+persists on disk between processes. It never imports cognee (only
+``deskrelay.memory`` does) and never prints or logs key values.
 """
 
 from __future__ import annotations
 
 import os
+import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ENV_FILE = REPO_ROOT / ".env"
-
-DEFAULT_LLM_PROVIDER = "gemini"
-DEFAULT_LLM_MODEL = "gemini/gemini-2.5-flash"
-DEFAULT_EMBEDDING_PROVIDER = "gemini"
-DEFAULT_EMBEDDING_MODEL = "gemini/gemini-embedding-001"
-DEFAULT_EMBEDDING_DIMENSIONS = 768
 DEFAULT_DATA_DIR = "./data_store"
 
+# Each of these must have a value: in .env, or in the environment when there is no .env.
+REQUIRED_VARIABLES = (
+    "LLM_PROVIDER",
+    "LLM_MODEL",
+    "LLM_API_KEY",
+    "EMBEDDING_PROVIDER",
+    "EMBEDDING_MODEL",
+    "EMBEDDING_DIMENSIONS",
+    "EMBEDDING_API_KEY",
+)
+
+# Settings whose values are names, sizes or paths, not credentials. The value of every
+# other variable in .env is treated as a secret (see ``secret_values``).
+NON_SECRET_VARIABLES = frozenset(
+    {
+        "LLM_PROVIDER",
+        "LLM_MODEL",
+        "EMBEDDING_PROVIDER",
+        "EMBEDDING_MODEL",
+        "EMBEDDING_DIMENSIONS",
+        "CHAT_MODELS",
+        "DESKRELAY_DATA_DIR",
+    }
+)
+MIN_SECRET_LENGTH = 12
+
 REDACTED = "[redacted]"
-_MIN_SECRET_LENGTH = 8
 _TRUTHY = {"1", "true", "yes", "on"}
+_SECRET_NAME_SUFFIXES = ("_API_KEY", "_TOKEN", "_SECRET", "_PASSWORD")
+# Provider errors can echo a key in masked form ("sk-...abcd"), which no exact-value
+# match would catch. Anything shaped like such a key is masked as well.
+_KEY_SHAPED = re.compile(r"\bsk-[A-Za-z0-9_\-*.]{7,}[A-Za-z0-9_\-*]")
 
 
 class ConfigError(RuntimeError):
@@ -44,6 +74,7 @@ class Settings:
     data_dir: Path
     llm_api_key: str = field(repr=False)
     embedding_api_key: str = field(repr=False)
+    chat_models: tuple[str, ...] = ()
     env_file: Path | None = None
 
     @property
@@ -59,6 +90,13 @@ class Settings:
     @property
     def cache_root(self) -> Path:
         return self.data_dir / "cache"
+
+    @property
+    def chat_model(self) -> str:
+        """The model that writes answers: the first entry of ``CHAT_MODELS``."""
+        if not self.chat_models:
+            raise ConfigError("CHAT_MODELS is not set: list at least one LiteLLM model id in .env.")
+        return self.chat_models[0]
 
     def cognee_env(self) -> dict[str, str]:
         """The environment variables Cognee reads, with DeskRelay's resolved values."""
@@ -78,16 +116,16 @@ class Settings:
     def apply_to_environ(self) -> None:
         """Write the resolved values into ``os.environ`` and create the storage dirs.
 
-        Called before ``import cognee`` and again right after it: Cognee re-reads
-        ``.env`` at import with override, so a blank ``LLM_API_KEY=`` line there
-        would otherwise wipe the key mapped from ``GEMINI_API_KEY``.
+        Called before ``import cognee`` and again right after it. Cognee loads ``.env``
+        itself at import, with override; the second call keeps the storage paths and
+        the switches below in force whatever that file says about them.
         """
         os.environ.update(self.cognee_env())
         # Each dataset gets its own graph and vector store (tenant isolation).
         if not _env("ENABLE_BACKEND_ACCESS_CONTROL"):
             os.environ["ENABLE_BACKEND_ACCESS_CONTROL"] = "true"
-        # Cognee's per-turn feedback analysis adds a second LLM call to every recall
-        # and can answer a turn with an acknowledgement. Off until a feature needs it.
+        # Cognee's per-turn feedback analysis adds an LLM call to every answered turn.
+        # DeskRelay recalls context only, so it is off until a feature needs it.
         if not _env("AUTO_FEEDBACK"):
             os.environ["AUTO_FEEDBACK"] = "false"
         # Cognee's anonymous usage telemetry is off unless explicitly opted in.
@@ -97,7 +135,13 @@ class Settings:
             directory.mkdir(parents=True, exist_ok=True)
 
     def secrets(self) -> tuple[str, ...]:
-        return _usable_secrets(self.llm_api_key, self.embedding_api_key, _env("GEMINI_API_KEY"))
+        """Every key value this process knows, longest first."""
+        return _usable_secrets(
+            self.llm_api_key,
+            self.embedding_api_key,
+            *(secret_values(self.env_file) if self.env_file else ()),
+            *(value for name, value in os.environ.items() if name.endswith(_SECRET_NAME_SUFFIXES)),
+        )
 
     def redact(self, text: str) -> str:
         """``text`` with every configured key value masked."""
@@ -111,6 +155,7 @@ class Settings:
             "embedding_provider": self.embedding_provider,
             "embedding_model": self.embedding_model,
             "embedding_dimensions": self.embedding_dimensions,
+            "chat_models": list(self.chat_models),
             "data_dir": str(self.data_dir),
             "env_file": str(self.env_file) if self.env_file else None,
             "llm_api_key_set": bool(self.llm_api_key),
@@ -158,18 +203,37 @@ def read_env_file(path: Path) -> dict[str, str]:
     return {key: value for key, value in dotenv_values(path).items() if value is not None}
 
 
-def _load_env_file(path: Path) -> bool:
-    """Copy the file's non-blank values into ``os.environ``; True when the file exists.
+def secret_values(path: Path | None = None) -> tuple[str, ...]:
+    """The values in the env file that must never reach output, logs or git.
 
-    Non-blank values win over variables already set in the shell, the same
-    precedence Cognee applies to the file at import, so both layers agree. Blank
-    values (``LLM_API_KEY=``) are skipped and never erase a value that is set.
+    Every value of ``MIN_SECRET_LENGTH`` characters or more counts, except those of
+    the ``NON_SECRET_VARIABLES``. A variable this module has never heard of is
+    therefore treated as a secret. Both the dotenv reading of the file and the plain
+    ``KEY=VALUE`` reading are included, in case quoting makes them differ.
+    """
+    env_path = Path(path) if path is not None else ENV_FILE
+    if not env_path.is_file():
+        return ()
+    readings = (read_env_file(env_path), _parse_env_text(env_path.read_text(encoding="utf-8")))
+    return _usable_secrets(
+        *(
+            value.strip()
+            for reading in readings
+            for name, value in reading.items()
+            if name not in NON_SECRET_VARIABLES
+        )
+    )
+
+
+def _load_env_file(path: Path) -> bool:
+    """Copy every value in the file into ``os.environ``; True when the file exists.
+
+    The file wins over variables already set in the shell, blank values included:
+    ``LLM_API_KEY=`` in the file means there is no key, whatever the shell exported.
     """
     if not path.is_file():
         return False
-    for key, value in read_env_file(path).items():
-        if value.strip():
-            os.environ[key] = value
+    os.environ.update(read_env_file(path))
     return True
 
 
@@ -183,14 +247,14 @@ def _resolve_data_dir(raw: str) -> Path:
 
 
 def _usable_secrets(*values: str) -> tuple[str, ...]:
-    return tuple(sorted({v for v in values if v and len(v) >= _MIN_SECRET_LENGTH}, key=len))[::-1]
+    return tuple(sorted({v for v in values if v and len(v) >= MIN_SECRET_LENGTH}, key=len))[::-1]
 
 
 def _redact(text: str, secrets: tuple[str, ...]) -> str:
     for secret in secrets:
         if secret in text:
             text = text.replace(secret, REDACTED)
-    return text
+    return _KEY_SHAPED.sub(REDACTED, text)
 
 
 class _RedactingStream:
@@ -230,31 +294,25 @@ def install_secret_redaction(secrets: tuple[str, ...]) -> None:
 
 
 def load_settings(env_file: Path | None = None) -> Settings:
-    """Load ``.env``, resolve DeskRelay's settings and apply them to the environment.
+    """Load ``.env`` with override, resolve DeskRelay's settings and apply them.
 
-    Raises ``ConfigError`` when no API key is available or a value is malformed.
+    Raises ``ConfigError`` when a required variable has no value or one is malformed.
     """
     env_path = Path(env_file) if env_file is not None else ENV_FILE
     loaded = _load_env_file(env_path)
-    if loaded and not _env("COGNEE_ENV_FILE"):
+    if loaded:
         # Cognee loads a .env itself at import; make sure it is this one.
         os.environ["COGNEE_ENV_FILE"] = str(env_path)
 
-    gemini_key = _env("GEMINI_API_KEY")
-    llm_api_key = _env("LLM_API_KEY") or gemini_key
-    embedding_api_key = _env("EMBEDDING_API_KEY") or gemini_key
-    missing = [
-        name
-        for name, value in (("LLM_API_KEY", llm_api_key), ("EMBEDDING_API_KEY", embedding_api_key))
-        if not value
-    ]
+    missing = [name for name in REQUIRED_VARIABLES if not _env(name)]
     if missing:
+        where = str(env_path) if loaded else f"the environment (there is no {env_path})"
         raise ConfigError(
-            f"No value for {' or '.join(missing)}: set GEMINI_API_KEY (or the variables "
-            f"themselves) in the environment or in {env_path}."
+            f"No value for {', '.join(missing)} in {where}. "
+            "Copy .env.example to .env and fill it in."
         )
 
-    raw_dimensions = _env("EMBEDDING_DIMENSIONS") or str(DEFAULT_EMBEDDING_DIMENSIONS)
+    raw_dimensions = _env("EMBEDDING_DIMENSIONS")
     try:
         embedding_dimensions = int(raw_dimensions)
     except ValueError:
@@ -265,14 +323,17 @@ def load_settings(env_file: Path | None = None) -> Settings:
         raise ConfigError(f"EMBEDDING_DIMENSIONS must be positive, got {embedding_dimensions}.")
 
     settings = Settings(
-        llm_provider=_env("LLM_PROVIDER") or DEFAULT_LLM_PROVIDER,
-        llm_model=_env("LLM_MODEL") or DEFAULT_LLM_MODEL,
-        embedding_provider=_env("EMBEDDING_PROVIDER") or DEFAULT_EMBEDDING_PROVIDER,
-        embedding_model=_env("EMBEDDING_MODEL") or DEFAULT_EMBEDDING_MODEL,
+        llm_provider=_env("LLM_PROVIDER"),
+        llm_model=_env("LLM_MODEL"),
+        embedding_provider=_env("EMBEDDING_PROVIDER"),
+        embedding_model=_env("EMBEDDING_MODEL"),
         embedding_dimensions=embedding_dimensions,
         data_dir=_resolve_data_dir(_env("DESKRELAY_DATA_DIR") or DEFAULT_DATA_DIR),
-        llm_api_key=llm_api_key,
-        embedding_api_key=embedding_api_key,
+        llm_api_key=_env("LLM_API_KEY"),
+        embedding_api_key=_env("EMBEDDING_API_KEY"),
+        chat_models=tuple(
+            model.strip() for model in _env("CHAT_MODELS").split(",") if model.strip()
+        ),
         env_file=env_path if loaded else None,
     )
     settings.apply_to_environ()
