@@ -4,12 +4,16 @@ DeskRelay is a multi-tenant company brain for equity research desks, built for T
 (Company Brain) of the Agentic AI Hackathon 2.0. An analyst asks a research agent about
 a company and the agent answers from Cognee memory: a shared base of public filings,
 the firm's private brain and the analyst's own notes. When one analyst catches a
-mistake (here, a model draft that counts Voltara's $20 million pilot twice and reports
-$100 million of capex where the filing says $80 million), she corrects it on the ticket
+mistake (here, a model draft that adds Microsoft's first-quarter capital expenditure on
+top of the fiscal 2026 total, which already includes it), she corrects it on the ticket
 and shares it with her firm. Her colleague gets that correction in a fresh session. An
 analyst at a competing firm, asking the same question of the same filing, never sees
 it. Cognee is the memory; Entire records how the coding-agent sessions and decisions
 shaped the build.
+
+No financial figure in the demo is made up. The numbers are XBRL facts that Microsoft
+reported to the SEC, fetched from EDGAR when the demo is seeded: see
+[Real data from SEC EDGAR](#real-data-from-sec-edgar).
 
 **What is on this branch today:** the memory gateway, the answer step, configuration,
 the restart proof (G1), the secret check, the security module and the docs. **Being
@@ -52,9 +56,9 @@ and it is the only module that imports Cognee.
 
 | Dataset | Holds | Read by |
 |---|---|---|
-| `public_filings` | Shared base: public filings, such as the Voltara 10-Q excerpt | Every firm |
-| `northstar_brain` | Northstar Research's private brain: ticket R-17, corrections shared with the firm | Maya, Ben |
-| `meridian_brain` | Meridian Research's private brain | Omar |
+| `public_filings` | Shared base: public filing data, here Microsoft's capital expenditure facts from SEC EDGAR | Every firm |
+| `northstar_brain` | Northstar Research's private brain: ticket R-17, the research model draft, corrections shared with the firm | Maya, Ben |
+| `meridian_brain` | Meridian Research's private brain: analyst note M-8 | Omar |
 | `user_maya`, `user_ben`, `user_omar` | One analyst's private memory | That analyst only |
 
 ### Tenant scoping
@@ -108,23 +112,24 @@ exits, then a second, fresh process only asks.
 unset OPENAI_API_KEY ANTHROPIC_API_KEY; scripts/g1_proof.sh
 ```
 
-1. `scripts/g1_load.py` (process A) adds `data/public/voltara_10q_excerpt.md` to
-   `public_filings` and `data/northstar/jira_R-17.md` to `northstar_brain`. It seeds
-   one placeholder line into every private dataset (`northstar_brain`,
-   `meridian_brain`, `user_maya`, `user_ben`, `user_omar`) so none starts empty, runs
-   `cognify` and exits.
-2. `scripts/g1_ask.py` (process B) adds nothing. It recalls context for "What is
-   Voltara's total capex and does it include the pilot?" from `public_filings` and
-   `northstar_brain`, and the chat model answers from that context. It prints the
-   answer, what each dataset returned and the source documents.
+1. `scripts/g1_load.py` (process A) adds two documents that `deskrelay/edgar_seed.py`
+   renders from the EDGAR facts: the public facts document to `public_filings` and
+   ticket R-17 to `northstar_brain`. It seeds one placeholder line into every private
+   dataset (`northstar_brain`, `meridian_brain`, `user_maya`, `user_ben`, `user_omar`)
+   so none starts empty, runs `cognify` and exits.
+2. `scripts/g1_ask.py` (process B) adds nothing. It recalls context for "What was
+   Microsoft's total capex in FY2026, and does it include the first quarter?" from
+   `public_filings` and `northstar_brain`, and the chat model answers from that
+   context. It prints the answer, what each dataset returned and the source documents.
 
 The script prints `G1 PROOF: PASS` when both the recalled context and the answer state
-the $80 million total and the $20 million pilot, which appear only in the loaded
-filing. Output goes to `logs/g1_load_<timestamp>.log` and `logs/g1_ask_<timestamp>.log`
-with wall-clock timings. `DESKRELAY_PYTHON` overrides the interpreter the script uses
-(default `~/deskrelay-venv/bin/python`).
+the Form 10-K total and the first-quarter figure, which appear only in the loaded
+facts document. Output goes to `logs/g1_load_<timestamp>.log` and
+`logs/g1_ask_<timestamp>.log` with wall-clock timings. `DESKRELAY_PYTHON` overrides the
+interpreter the script uses (default `~/deskrelay-venv/bin/python`).
 
-Measured on 2026-12-15 (OpenAI, empty store, one laptop):
+Measured on 2026-12-15 (OpenAI, empty store, one laptop), with the first sample sources,
+before the switch to EDGAR facts:
 
 | Step | Time |
 |---|---|
@@ -144,8 +149,8 @@ ask, 25 s for the load). A long-running server does not pay that per request.
 
 ### Hackathon criteria, and where to see them
 
-1. Two small sources in Cognee: the filing excerpt in `public_filings` and ticket R-17
-   in `northstar_brain`.
+1. Two small sources in Cognee: the EDGAR facts document in `public_filings` and ticket
+   R-17 in `northstar_brain`.
 2. Runtime recall: every answer starts with `MemoryGateway.recall`; nothing is
    precomputed.
 3. Memory across a fresh start: `scripts/g1_proof.sh`, and Ben's fresh session in the
@@ -153,6 +158,48 @@ ask, 25 s for the load). A long-running server does not pay that per request.
 4. Built with Entire, with a decision checkpoint: `docs/decisions.md`.
 5. Load-bearing memory: with nothing recalled, the app calls no model and says memory
    holds nothing.
+
+## Real data from SEC EDGAR
+
+`deskrelay/edgar_seed.py` builds the demo's story from XBRL facts that Microsoft (MSFT,
+CIK 0000789019) reported to the SEC. The figure is capital expenditure, concept
+`us-gaap:PaymentsToAcquirePropertyPlantAndEquipment`.
+
+| Part of the story | Where it comes from |
+|---|---|
+| Total | The fiscal year 2026 fact, from the Form 10-K |
+| Component | The same concept for the first quarter of fiscal 2026, from the Form 10-Q. A fiscal year contains its first quarter, so the total already includes it |
+| The mistake | Northstar's model draft adds the quarter on top of the year. That double-counted sum is ticket R-17's proposed total |
+| The correction | Maya restores the Form 10-K total and shares that with her firm |
+| Meridian's note M-8 | Compares the fiscal 2025 and fiscal 2026 Form 10-K figures (check code MRD-4471). Northstar never sees it |
+
+Seeding runs through `scripts/seed.py`, or `POST /api/admin/reset` on a running server:
+
+1. It fetches EDGAR's company facts and submissions for Microsoft, live.
+2. It checks, from the two facts' own dates and values, that the first quarter lies
+   inside the fiscal year and is smaller than the total.
+3. It caches the facts in `data/public/edgar_msft.json`, with a browser copy for mock
+   mode (`?mock=1`) in `static/edgar_story.json`.
+4. It renders the public facts document, the Northstar model draft, ticket R-17 and
+   Meridian's note from those facts and loads them into their datasets.
+
+If EDGAR cannot be reached, seeding uses the cache. With neither EDGAR nor a cache,
+seeding fails; it never invents a number. The running app and the tests read only the
+cache.
+
+SEC asks automated clients to send a User-Agent that names the app and gives a contact
+address. Put yours in `DESKRELAY_SEC_USER_AGENT` in `.env`; no address is stored in this
+repository. Without it only the app name is sent, which EDGAR may refuse.
+
+```bash
+~/deskrelay-venv/bin/python -m deskrelay.edgar_seed             # fetch, cache and print the story
+~/deskrelay-venv/bin/python -m deskrelay.edgar_seed --offline   # print it from the cache
+```
+
+The output has the exact values: `question`, `correction_text`, `total_m`,
+`component_m`, `wrong_m` (the double-counted sum), the accession numbers and the filing
+links. This README and the other docs name the figures in words and leave the values
+to that output.
 
 ## How Entire is used
 
@@ -191,10 +238,21 @@ static UI from `/static` with `index.html` at `/`. The header `X-User: maya`, `b
 | `GET /api/users` | | List of personas: `id`, `name`, `org`, `role`, `avatar` |
 | `GET /api/models` | | `{"default":"gpt-4o-mini","models":[...]}` |
 | `POST /api/chat` | `{"message", "model"?, "session_id"?}` | `text/event-stream`: `evidence` (memory state and cards with dataset, source, snippet, record id), `token`, `done` (answer, recall and answer timings, optional capex breakdown), `error` |
-| `GET /api/tickets/R-17` | | Ticket with `status` (open or approved), `proposed_total_m` 100 and, once corrected, `corrected_total_m` 80 |
+| `GET /api/tickets/R-17` | | Ticket with `status` (open or approved), `proposed_total_m` (the model draft's double-counted sum) and, once corrected, `corrected_total_m` (the Form 10-K total); optional `suggested_correction` |
 | `POST /api/corrections` | `{"ticket_id":"R-17", "text", "share"}`; `share` is `org` or `private` | 202 `{"record_id", "status":"indexing", "visible_to"}` |
 | `GET /api/corrections/{record_id}` | | `status` is `indexing`, `remembered` or `failed` |
 | `POST /api/corrections/{record_id}/retry` | | 202, same shape; idempotent, never duplicates the ticket action |
+
+The field names are the frozen contract's; their values are the EDGAR facts, in whole
+$ millions:
+
+- In the `done` event's `capex` object, `total_m` is the Form 10-K total for the fiscal
+  year, `pilot_m` is the first-quarter figure and `core_m` is the total minus the first
+  quarter. The optional `core_label` and `pilot_label` name the two slices.
+- On the ticket, `proposed_total_m` is the draft's double-counted sum and
+  `corrected_total_m` is the Form 10-K total. The optional `suggested_correction` is the
+  correction text with the real figures filled in; the UI pre-fills the correction box
+  with it.
 
 Errors are JSON `{"detail": str}` and never contain stack traces or keys.
 
@@ -260,6 +318,9 @@ else. The current provider is OpenAI:
 The embedding model is locked. Stores are built at its 1536 dimensions, so changing it
 means deleting `DESKRELAY_DATA_DIR` and loading again.
 
+Seeding fetches from SEC EDGAR, so also set `DESKRELAY_SEC_USER_AGENT` in `.env` to the app
+name and a contact email (see [Real data from SEC EDGAR](#real-data-from-sec-edgar)).
+
 Load memory once and prove it survives a restart, then run the app:
 
 ```bash
@@ -271,7 +332,16 @@ Then open http://127.0.0.1:8000/. Note: `deskrelay.app:app` is the expected entr
 point, being added by the backend branch; adjust the module path if it lands under
 another name.
 
-Tests run offline, with no keys and no network:
+Seed the demo baseline before a demo. With a server running, the script asks it to
+reset itself; with none, it seeds in its own process:
+
+```bash
+unset OPENAI_API_KEY ANTHROPIC_API_KEY; scripts/seed.py
+```
+
+Tests run offline, with no keys and no network. They read the cached EDGAR facts in
+`data/public/edgar_msft.json`; if that file is missing, run
+`~/deskrelay-venv/bin/python -m deskrelay.edgar_seed` once, with network access:
 
 ```bash
 ~/deskrelay-venv/bin/python -m pytest -q
@@ -290,12 +360,13 @@ such as the model ids are not secrets and are not searched for.
 The full script, with clicks, spoken lines and fallbacks, is in
 [docs/demo_script.md](docs/demo_script.md).
 
-1. Voltara's filing, loaded into `public_filings`, reports $80 million of capex
-   including a $20 million pilot.
-2. The internal model draft counts the pilot twice and reports $100 million; ticket
-   R-17 carries that proposed total.
-3. Maya at Northstar corrects R-17 to $80 million including the $20 million pilot and
-   shares the correction to the Northstar brain.
+1. Microsoft's EDGAR facts, loaded into `public_filings`, give the fiscal 2026 capital
+   expenditure total from the Form 10-K and the first-quarter figure from the Form 10-Q,
+   which is already inside that total.
+2. The internal model draft adds the first quarter on top of the full year; ticket R-17
+   carries that double-counted sum as its proposed total.
+3. Maya at Northstar corrects R-17 to the Form 10-K total, which includes the first
+   quarter, and shares the correction to the Northstar brain.
 4. Ben at Northstar starts a fresh session, asks the same question and gets the
    correction, recalled from `northstar_brain`.
 5. Omar at Meridian asks the same question. He gets the public filing and Meridian's
@@ -312,15 +383,18 @@ deskrelay/
   memory.py        MemoryGateway, the only module that imports Cognee
   answer.py        the chat model answers from recalled context (LiteLLM)
   security.py      headers, body limit, error handler, X-User allowlist, prompt guard
+  edgar_seed.py    the story's facts from SEC EDGAR: fetch, check, cache, render
+  seed.py          the demo baseline: seeds every dataset from those facts
   app.py           FastAPI app (being added by the backend branch)
 static/            static UI (being added by the UI branch)
+  edgar_story.json                      mock mode's copy of the story (generated at seed time)
 scripts/
   g1_load.py  g1_ask.py  g1_proof.sh    restart proof
+  seed.py                               wipe and reseed the demo baseline
   secret_check.py                       leak check: tree, history, Entire refs
   isolation_check.py                    isolation PASS check (added by backend)
 data/
-  public/voltara_10q_excerpt.md         sample public filing excerpt
-  northstar/jira_R-17.md                sample Northstar ticket
+  public/edgar_msft.json                cached EDGAR facts (generated at seed time)
 tests/             offline tests, no keys needed
 docs/
   consensus_plan.md  statement.md  decisions.md

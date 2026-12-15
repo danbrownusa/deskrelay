@@ -59,6 +59,58 @@ MEMORY_CARD_CHARS = 20_000
 CORRECTIONS_LINE = "Approved analyst corrections recalled"
 _RECORD_ID = re.compile(r"COR-[0-9A-F]{8}")
 
+# Added to the system prompt only when a question named a real public company and
+# deskrelay.live looked it up on SEC EDGAR. Every other question gets ANSWER_PROMPT alone.
+LIVE_NOTE = (
+    "Live SEC EDGAR data: the context also holds dataset=public_filings cards that begin "
+    "'Live SEC EDGAR data fetched <date>'. They carry figures fetched just now from SEC "
+    "EDGAR XBRL filings for {companies}, a real public company named in the question. For "
+    "a question about such a company, answer from those live EDGAR figures: give each "
+    "figure with its fiscal period end date, say whether it covers a fiscal year, a "
+    "quarter or a year to date, and cite the filing link the card gives. When the card "
+    "says a figure is not reported in EDGAR XBRL, say exactly that; never guess, estimate "
+    "or supply a number from your own knowledge. Steps 1 and 2 still govern anything the "
+    "firm's own memory says about the same company. A live-data answer may run to five "
+    "short sentences."
+)
+LIVE_UNAVAILABLE_NOTE = (
+    "Live SEC EDGAR data was requested for {companies} but could not be fetched right now "
+    "(timeout or unreachable). Say in one short sentence that live SEC data was "
+    "unavailable for it, and never supply its figures from your own knowledge."
+)
+LIVE_FOCUS_NOTE = (
+    "The analyst has {company} selected in the company picker. When the question names "
+    "no company (it says 'it', 'its', 'this company' or 'the company'), it is about "
+    "{company}; a question that names another company is about the company it names."
+)
+_TICKER = re.compile(r"[A-Z]{1,5}(?:-[A-Z])?")
+
+
+def live_addendum(companies: Sequence[str], unavailable: Sequence[str] = (),
+                  focus: str | None = None) -> str:
+    """The extra system-prompt paragraph for a question that named a public company.
+
+    ``companies`` are the tickers whose live EDGAR cards are in the context;
+    ``unavailable`` are the tickers EDGAR did not answer for; ``focus`` is the ticker
+    picked in the front end, the subject of a question that names no company. Only
+    ticker-shaped values are stated.
+    """
+
+    def names(tickers: Sequence[str]) -> str:
+        clean = [str(ticker) for ticker in tickers if _TICKER.fullmatch(str(ticker))]
+        return ", ".join(clean) or "the company named"
+
+    parts = []
+    if companies:
+        parts.append(LIVE_NOTE.format(companies=names(companies)))
+    if unavailable:
+        parts.append(LIVE_UNAVAILABLE_NOTE.format(companies=names(unavailable)))
+        if not companies:
+            parts.append("Answer from the memory context only.")
+    if parts and focus and _TICKER.fullmatch(str(focus)):
+        parts.append(LIVE_FOCUS_NOTE.format(company=focus))
+    return " ".join(parts)
+
 
 def memory_cards(recall: RecallResult) -> list[dict[str, str]]:
     """One memory card per dataset that returned context, under its contract label."""
@@ -70,13 +122,16 @@ def memory_cards(recall: RecallResult) -> list[dict[str, str]]:
 
 
 def _messages(
-    question: str, memories: Any, corrections: Sequence[str] | None = None
+    question: str, memories: Any, corrections: Sequence[str] | None = None,
+    live_note: str | None = None,
 ) -> list[dict[str, str]]:
     """The chat messages for ``question`` over ``memories`` (a list of memory cards).
 
     Every card goes through ``wrap_memories_as_data`` on its own, so nothing recalled
     reaches the model outside the fence. ``corrections`` are the record ids recall
     returned; only well-formed ids are stated, on a line of the server's own.
+    ``live_note`` (see ``live_addendum``) is appended to the system prompt when live
+    SEC EDGAR cards were looked up; the live cards themselves are fenced like the rest.
     """
     parts = [f"Question: {question}"]
     if corrections is not None:
@@ -84,8 +139,9 @@ def _messages(
         parts.append(f"{CORRECTIONS_LINE}: {', '.join(records) or 'none'}")
     fenced = wrap_memories_as_data(memories, max_chars_per_memory=MEMORY_CARD_CHARS)
     parts.append(f"Memory context:\n\n{fenced}")
+    system = f"{ANSWER_PROMPT}\n{live_note}" if live_note else ANSWER_PROMPT
     return [
-        {"role": "system", "content": ANSWER_PROMPT},
+        {"role": "system", "content": system},
         {"role": "user", "content": "\n\n".join(parts)},
     ]
 
@@ -111,6 +167,7 @@ async def stream_answer(
     model: str | None = None,
     *,
     corrections: Sequence[str] | None = None,
+    live_note: str | None = None,
 ):
     """Yield the answer to ``question`` from ``memories`` as text deltas.
 
@@ -127,7 +184,7 @@ async def stream_answer(
     try:
         response = await litellm.acompletion(
             model=chat_model,
-            messages=_messages(question, memories, corrections),
+            messages=_messages(question, memories, corrections, live_note),
             temperature=0,
             timeout=ANSWER_TIMEOUT_SECONDS,
             drop_params=True,

@@ -14,7 +14,9 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterable, Iterator
+
+from deskrelay.edgar_seed import cached_story
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tickets (
@@ -55,29 +57,24 @@ CREATE TABLE IF NOT EXISTS ticket_actions (
 );
 """
 
-# The mock Jira ticket. reconciled_total_m is the filing's figure an approval restores.
-SEED_TICKETS = (
-    {
-        "id": "R-17",
-        "org": "Northstar",
-        "title": "Voltara capex briefing for the Investment Committee",
-        "status": "open",
-        "proposed_total_m": 100,
-        "reconciled_total_m": 80,
-        "notes": (
-            "Research model draft proposes $100M total capex: $80M guidance plus the $20M "
-            "pilot line. Reconcile against Voltara's latest filing before circulating."
-        ),
-    },
-)
-
 INDEXING, REMEMBERED, FAILED = "indexing", "remembered", "failed"
 PENDING, COMMITTED = "pending", "committed"
 MEMORY_PENDING, MEMORY_WRITTEN = "pending", "written"
 
 
+def default_tickets() -> tuple[dict[str, Any], ...]:
+    """The mock Jira ticket R-17, with its totals taken from the cached EDGAR facts.
+
+    ``proposed_total_m`` is the model draft's double count and ``reconciled_total_m``
+    is the filing's figure an approval restores. Empty until the facts have been
+    fetched once: no ticket is ever seeded with numbers that did not come from a filing.
+    """
+    story = cached_story()
+    return (story.ticket_seed(),) if story is not None else ()
+
+
 class Store:
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, tickets: Iterable[dict[str, Any]] | None = None) -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
@@ -89,7 +86,7 @@ class Store:
             db.close()
         with self._tx() as tx:
             if tx.execute("SELECT COUNT(*) FROM tickets").fetchone()[0] == 0:
-                self._seed_tickets(tx)
+                self._seed_tickets(tx, default_tickets() if tickets is None else tickets)
 
     @contextlib.contextmanager
     def _tx(self) -> Iterator[sqlite3.Connection]:
@@ -109,8 +106,8 @@ class Store:
                 db.close()
 
     @staticmethod
-    def _seed_tickets(tx: sqlite3.Connection) -> None:
-        for ticket in SEED_TICKETS:
+    def _seed_tickets(tx: sqlite3.Connection, tickets: Iterable[dict[str, Any]]) -> None:
+        for ticket in tickets:
             tx.execute(
                 "INSERT OR REPLACE INTO tickets "
                 "(id, org, title, status, proposed_total_m, reconciled_total_m, "
@@ -126,13 +123,18 @@ class Store:
                 ),
             )
 
-    def reset(self) -> None:
-        """Back to the demo baseline: R-17 open, no corrections, no ticket actions."""
+    def reset(self, tickets: Iterable[dict[str, Any]] | None = None) -> None:
+        """Back to the demo baseline: R-17 open, no corrections, no ticket actions.
+
+        ``tickets`` are the rows to seed (a reseed passes the freshly fetched story's);
+        by default they come from the cached EDGAR facts.
+        """
+        seed = list(default_tickets() if tickets is None else tickets)
         with self._tx() as tx:
             tx.execute("DELETE FROM ticket_actions")
             tx.execute("DELETE FROM corrections")
             tx.execute("DELETE FROM tickets")
-            self._seed_tickets(tx)
+            self._seed_tickets(tx, seed)
 
     # -- tickets -----------------------------------------------------------------
 

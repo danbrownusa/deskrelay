@@ -17,8 +17,11 @@
   const POLL_MS = 1500;
   const HEALTH_MS = 30000;
   const MAX_POLL_ERRORS = 8;
-  const DEFAULT_CORRECTION =
-    'Total capex is $80M: $60M core + $20M pilot. The $20M pilot is already included in the $80M — do not add it again.';
+  // The correction draft starts empty: its text, with the real filing figures, comes from
+  // the ticket's optional suggested_correction field (see loadTicket). No figure lives here.
+  const DEFAULT_CORRECTION = '';
+  const CORE_NAME = 'Rest of year';
+  const PART_NAME = 'First quarter';
   const FALLBACK_USERS = [
     { id: 'maya', name: 'Maya Chen', org: 'Northstar', role: 'Analyst', avatar: 'MC' },
     { id: 'ben', name: 'Ben Carter', org: 'Northstar', role: 'Analyst', avatar: 'BC' },
@@ -61,6 +64,7 @@
     ticketError: '',
     capex: null,
     draft: DEFAULT_CORRECTION,
+    draftEdited: false,
     correction: { recordId: '', status: 'idle', error: '', visibleTo: '', busy: false }
   };
   let pollTimer = null;
@@ -79,7 +83,8 @@
   }
 
   function money(millions) {
-    return '$' + Math.round(millions * 10) / 10 + 'M';
+    // Real filing figures run to six digits of $ millions: group them ("$12,345M").
+    return '$' + (Math.round(millions * 10) / 10).toLocaleString('en-US') + 'M';
   }
 
   function errorText(err) {
@@ -497,19 +502,62 @@
     return info.label + (info.detail ? ' · ' + info.detail : '');
   }
 
+  // A live card (card.live === true) holds figures fetched from SEC EDGAR for this answer.
+  function cardInfo(card) {
+    if (card && card.live === true) return { kind: 'live', label: 'Live · SEC EDGAR', detail: '', iconName: 'doc' };
+    return classifyDataset(card && card.dataset);
+  }
+
+  // Only links to the SEC's own sites are ever made clickable.
+  function secUrl(value) {
+    const text = str(value);
+    if (text.indexOf('https://www.sec.gov/') !== 0 && text.indexOf('https://data.sec.gov/') !== 0) return '';
+    try {
+      const url = new URL(text);
+      const host = url.hostname === 'www.sec.gov' || url.hostname === 'data.sec.gov';
+      return url.protocol === 'https:' && host && !url.username && !url.password && !url.port ? url.href : '';
+    } catch (err) {
+      return '';
+    }
+  }
+
+  function buildLiveLinks(card) {
+    const wrap = el('div', { class: 'ev-links' });
+    const seen = [];
+    function add(label, value) {
+      const href = secUrl(value);
+      if (!href || seen.indexOf(href) !== -1 || seen.length >= 4) return;
+      seen.push(href);
+      wrap.appendChild(el('a', {
+        class: 'ev-link', href: href, target: '_blank', rel: 'noopener noreferrer',
+        text: str(label).slice(0, 60) || 'View on SEC EDGAR',
+      }));
+    }
+    (Array.isArray(card.links) ? card.links : []).forEach(function (link) {
+      if (link && typeof link === 'object') add(link.label, link.url);
+    });
+    if (!seen.length) add('View on SEC EDGAR', card.url);
+    return seen.length ? wrap : null;
+  }
+
   function buildEvidenceCard(card) {
     const c = card && typeof card === 'object' ? card : {};
-    const info = classifyDataset(c.dataset);
-    const top = el('div', { class: 'ev-top' }, el('span', { class: 'ev-label', text: datasetLabel(info) }));
+    const info = cardInfo(c);
+    const live = info.kind === 'live';
+    const top = el('div', { class: 'ev-top' },
+      el('span', { class: 'ev-label' },
+        live ? el('span', { class: 'live-dot', 'aria-hidden': 'true' }) : null,
+        datasetLabel(info)));
     if (str(c.record_id)) top.appendChild(el('span', { class: 'ev-id', text: c.record_id }));
     return el(
       'div',
-      { class: 'ev ev-' + info.kind, title: str(c.dataset) },
+      { class: 'ev ev-' + info.kind + (live && c.error === true ? ' ev-live-error' : ''), title: str(c.dataset) },
       el('span', { class: 'ev-tile' }, icon(info.iconName)),
       el('div', { class: 'ev-body' },
         top,
         el('div', { class: 'ev-source', text: str(c.source) || 'Unknown source' }),
-        el('div', { class: 'ev-snippet', text: str(c.snippet) }))
+        el('div', { class: 'ev-snippet', text: str(c.snippet) }),
+        live ? buildLiveLinks(c) : null)
     );
   }
 
@@ -552,7 +600,7 @@
     node.classList.toggle('is-hidden', pct < 7);
   }
 
-  function drawDonut(corePct, pilotPct) {
+  function drawDonut(corePct, pilotPct, coreName, partName) {
     const coreLen = (DONUT_LEN * corePct) / 100;
     const pilotLen = (DONUT_LEN * pilotPct) / 100;
     $.donutCore.setAttribute('stroke-dasharray', coreLen.toFixed(2) + ' ' + (DONUT_LEN - coreLen).toFixed(2));
@@ -561,24 +609,28 @@
     placeDonutLabel($.donutCorePct, corePct / 2, corePct);
     placeDonutLabel($.donutPilotPct, corePct + pilotPct / 2, pilotPct);
     $.donutTitle.textContent =
-      'Capex split: Core ' + Math.round(corePct) + '%, Pilot ' + Math.round(pilotPct) + '%';
+      'Capex split: ' + coreName + ' ' + Math.round(corePct) + '%, ' + partName + ' ' + Math.round(pilotPct) + '%';
   }
 
   function renderCapex() {
     const capex = state.capex;
     if (!capex) {
+      // No figures yet: an empty ring, with no placeholder split or percentages.
       $.capexCard.dataset.state = 'idle';
-      drawDonut(75, 25);
+      drawDonut(0, 0, CORE_NAME, PART_NAME);
+      $.donutTitle.textContent = 'Capex split: no figures yet';
       $.capexOld.hidden = true;
       $.capexArrow.hidden = true;
       $.capexTotal.textContent = '—';
       $.capexCaption.textContent = 'Ask about capex to populate';
-      $.capexCoreLabel.textContent = 'Core —';
-      $.capexPilotLabel.textContent = 'Pilot —';
+      $.capexCoreLabel.textContent = CORE_NAME + ' —';
+      $.capexPilotLabel.textContent = PART_NAME + ' —';
       return;
     }
+    const coreName = capex.coreName || CORE_NAME;
+    const partName = capex.partName || PART_NAME;
     const corePct = (capex.core / (capex.core + capex.pilot)) * 100;
-    drawDonut(corePct, 100 - corePct);
+    drawDonut(corePct, 100 - corePct, coreName, partName);
 
     const proposed = state.ticket ? num(state.ticket.proposed_total_m) : null;
     const reconciled = proposed !== null && capex.total < proposed;
@@ -587,9 +639,9 @@
     $.capexArrow.hidden = !reconciled;
     if (reconciled) $.capexOld.textContent = money(proposed);
     $.capexTotal.textContent = money(capex.total);
-    $.capexCaption.textContent = reconciled ? 'Pilot counted once — reconciled' : 'Total from the latest answer';
-    $.capexCoreLabel.textContent = 'Core ' + money(capex.core);
-    $.capexPilotLabel.textContent = 'Pilot ' + money(capex.pilot);
+    $.capexCaption.textContent = reconciled ? partName + ' counted once — reconciled' : 'Total from the latest answer';
+    $.capexCoreLabel.textContent = coreName + ' ' + money(capex.core);
+    $.capexPilotLabel.textContent = partName + ' ' + money(capex.pilot);
   }
 
   function setCapex(raw) {
@@ -598,7 +650,14 @@
     const pilot = num(raw.pilot_m);
     if (core === null || pilot === null || core < 0 || pilot < 0 || core + pilot <= 0) return;
     const total = num(raw.total_m);
-    state.capex = { core: core, pilot: pilot, total: total === null ? core + pilot : total };
+    state.capex = {
+      core: core,
+      pilot: pilot,
+      total: total === null ? core + pilot : total,
+      // Optional names for the two parts (core_label / pilot_label), shown as plain text.
+      coreName: str(raw.core_label),
+      partName: str(raw.pilot_label)
+    };
     renderCapex();
   }
 
@@ -659,7 +718,7 @@
     const seen = [];
     const cards = evidence && Array.isArray(evidence.cards) ? evidence.cards : [];
     cards.forEach(function (card) {
-      const info = classifyDataset(card && card.dataset);
+      const info = cardInfo(card);
       const label = datasetLabel(info);
       if (seen.indexOf(label) !== -1) return;
       seen.push(label);
@@ -828,6 +887,9 @@
     try {
       const payload = { message: message, session_id: state.sessionId };
       if (state.model) payload.model = state.model;
+      // Optional: the company chosen in the header picker (static/picker.js).
+      const ticker = typeof window.deskrelayTicker === 'function' ? window.deskrelayTicker() : '';
+      if (ticker) payload.ticker = ticker;
       const res = await apiFetch('/api/chat', {
         method: 'POST',
         headers: { Accept: 'text/event-stream' },
@@ -897,8 +959,9 @@
   /* --------------------------------------------------- ticket + corrections */
 
   function parseTotal(text) {
-    const match = /\$\s?(\d{1,6}(?:\.\d{1,2})?)\s?M\b/i.exec(str(text));
-    return match ? Number(match[1]) : null;
+    // The first "$…M" in the draft, with or without thousands separators.
+    const match = /\$\s?(\d{1,3}(?:,\d{3})+|\d{1,7})(\.\d{1,2})?\s?M\b/i.exec(str(text));
+    return match ? Number(match[1].replace(/,/g, '') + (match[2] || '')) : null;
   }
 
   function normalizeStatus(value) {
@@ -1010,6 +1073,10 @@
       state.ticketError = state.ticket ? '' : 'The ticket could not be loaded.';
       // The server says the ticket is open, so a locally "remembered" correction is stale.
       if (state.ticket && state.ticket.status === 'open' && state.correction.status === 'remembered') forgetCorrection();
+      // Offer the ticket's suggested correction (real filing figures) as the draft, unless
+      // the analyst has already typed their own.
+      const suggested = state.ticket ? str(state.ticket.suggested_correction) : '';
+      if (suggested && !state.draftEdited) state.draft = suggested;
     } catch (err) {
       if (forUser !== state.user.id) return;
       state.ticket = null;
@@ -1232,6 +1299,7 @@
     $.correctionText.addEventListener('input', function () {
       if (!canApprove(state.user)) return;
       state.draft = $.correctionText.value;
+      state.draftEdited = true;
       if (state.correction.status === 'idle') state.correction.error = '';
       renderTicket();
     });

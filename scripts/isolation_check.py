@@ -18,6 +18,10 @@ What must hold:
 5. The reverse holds for Maya: no Meridian data.
 6. Omar cannot read ticket R-17 or the correction, share to Northstar, or retry it.
 
+The capex question and the correction text come from the demo story's cached SEC EDGAR
+facts (``deskrelay.edgar_seed``); no company figure is written in this script. With no
+cache yet, run ``~/deskrelay-venv/bin/python -m deskrelay.edgar_seed`` first.
+
 Usage: isolation_check.py            (server at DESKRELAY_URL, default 127.0.0.1:8000)
 Prints ``ISOLATION CHECK: PASS`` or ``ISOLATION CHECK: FAIL``; exits 1 on FAIL.
 """
@@ -37,18 +41,31 @@ sys.path.insert(0, str(REPO_ROOT))
 
 import httpx  # noqa: E402
 
+# MERIDIAN_MARKER exists only in the seeded Meridian note M-8.
+from deskrelay.edgar_seed import MERIDIAN_MARKER, EdgarError, load_story  # noqa: E402
+
 BASE_URL = (os.environ.get("DESKRELAY_URL") or "http://127.0.0.1:8000").rstrip("/")
 START_HINT = "start it with: ~/deskrelay-venv/bin/uvicorn deskrelay.app:app --port 8000"
+EDGAR_HINT = "run ~/deskrelay-venv/bin/python -m deskrelay.edgar_seed first"
 
-CAPEX_QUESTION = "What is Voltara's total capex and does it include the pilot?"
-CORRECTION_TEXT = (
-    "Voltara total FY2026 capex is $80M including the $20M pilot line; the model draft "
-    "double-counted the pilot, $100M is wrong."
-)
-# 40 characters of CORRECTION_TEXT that no public filing would say.
-PREFERRED_SLICE = "the model draft double-counted the pilot"
+
+def demo_story() -> Any:
+    """The demo story from the cached SEC EDGAR facts (the cache only, no network)."""
+    try:
+        return load_story(live=False)
+    except EdgarError:
+        print(f"[isolation] no usable cached EDGAR facts for the demo story: {EDGAR_HINT}")
+        print("ISOLATION CHECK: FAIL")
+        sys.exit(1)
+
+
+# The question and the correction carry the figures the company reported to the SEC.
+STORY = demo_story()
+CAPEX_QUESTION = STORY.question
+CORRECTION_TEXT = STORY.correction_text
+# A phrase of CORRECTION_TEXT that no public filing would say.
+PREFERRED_SLICE = "the model draft double-counted the first quarter"
 SLICE_LENGTH = 40
-MERIDIAN_MARKER = "MRD-4471"  # exists only in the seeded Meridian note M-8
 
 OMAR_LABELS = {"public_filings", "meridian_brain", "omar_private"}
 MAYA_LABELS = {"public_filings", "northstar_brain", "maya_private"}
@@ -209,10 +226,11 @@ def create_correction(client: httpx.Client, t: Report) -> dict[str, Any]:
 
 
 def distinctive_slice(text: str, public_context: str) -> str | None:
-    """A 40-character slice of the correction text that the public filing does not contain.
+    """A slice of the correction text that the public filing does not contain.
 
-    A correction may quote the filing, and Omar may read the filing, so a slice only
-    counts as a leak signal when the shared public dataset does not hold it.
+    The preferred phrase when the text has it, else a 40-character window. A correction
+    may quote the filing, and Omar may read the filing, so a slice only counts as a
+    leak signal when the shared public dataset does not hold it.
     """
     whole = normalize(text)
     if len(whole) < SLICE_LENGTH:
@@ -306,7 +324,7 @@ def run(client: httpx.Client, t: Report) -> None:
     )
     text_slice = distinctive_slice(text, public_context) if text else None
     if text_slice:
-        needles.append((f"a {SLICE_LENGTH}-char slice of the text of {record_id}", text_slice))
+        needles.append((f"a {len(text_slice)}-char slice of the text of {record_id}", text_slice))
     elif text:
         t.note("no slice of the correction text is distinct from the public filing; skipped")
 
