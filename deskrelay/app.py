@@ -44,6 +44,7 @@ from starlette.types import Scope
 
 from deskrelay.answer import NO_MEMORY_ANSWER, AnswerError, stream_answer
 from deskrelay.config import DEFAULT_DATA_DIR, REPO_ROOT, ConfigError, Settings, load_settings
+from deskrelay.followups import FollowupSplitter, clean_asked, pick_followups
 from deskrelay.memory import FOUND, MemoryGateway, MemoryGatewayError
 from deskrelay.policy import SHARING_ORG, USERS, User, dataset_label, visible_to
 from deskrelay.security import DemoUser, install_security, redact_secrets, require_user
@@ -117,6 +118,9 @@ class ChatBody(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     model: str | None = Field(default=None, max_length=100)
     session_id: str | None = Field(default=None, max_length=128)
+    # Optional: the session's recent user questions, so follow-ups do not repeat them.
+    # Advisory only: anything in the list that is not a string is ignored.
+    asked: list[Any] | None = Field(default=None, max_length=50)
     # Optional: the ticker chosen in the front end's company picker (live SEC data).
     ticker: str | None = Field(default=None, max_length=16)
 
@@ -550,12 +554,20 @@ def create_app(gateway: Any = None, store: Store | None = None,
     runtime = Runtime(gateway, store, settings)
 
     @asynccontextmanager
-    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         # Load Cognee before the first request so the first chat is not the slow one.
         warm = asyncio.get_running_loop().create_task(runtime.warm_up())
+        # Likewise fill the EDGAR cache for the picker presets (never blocks start-up).
+        live_data = getattr(application.state, "live", None)
+        edgar_warm = None
+        if live_data is not None:
+            from deskrelay.live import PREWARM_TICKERS
+            edgar_warm = asyncio.get_running_loop().create_task(live_data.prewarm(PREWARM_TICKERS))
         try:
             yield
         finally:
+            if edgar_warm is not None:
+                edgar_warm.cancel()
             # Stop the warm-up and wait until it has stopped before the gateway closes,
             # so nothing is still recalling through a gateway that is being closed.
             warm.cancel()
@@ -717,6 +729,7 @@ def create_app(gateway: Any = None, store: Store | None = None,
         # and is never passed to Cognee, so no memory lane is shared between sessions.
 
         live_source = getattr(app.state, "live", None)
+        asked = clean_asked(body.asked)
 
         async def events() -> AsyncIterator[str]:
             # Live SEC EDGAR facts are looked up beside recall. When the question names
@@ -742,6 +755,7 @@ def create_app(gateway: Any = None, store: Store | None = None,
                 yield sse("evidence", {"memory_state": recalled.memory_state,
                                        "cards": recalled.cards + live_cards})
                 answer_s, used_model = 0.0, None
+                followups: list[str] = []
                 if recalled.memory_state == MEMORY_OFFLINE:
                     answer = OFFLINE_ANSWER
                     yield sse("token", {"t": answer})
@@ -756,20 +770,42 @@ def create_app(gateway: Any = None, store: Store | None = None,
                     started = time.perf_counter()
                     parts: list[str] = []
                     # Only a question that named a public company (in its text or by
-                    # the picked ticker) adds the live note.
-                    live_args = (
-                        {"live_note": live_addendum(
-                            live.companies, live.failed, getattr(live, "picked", None))}
-                        if live is not None else {}
-                    )
+                    # the picked ticker) adds the live note, and only a body that listed
+                    # earlier questions passes them on.
+                    live_args: dict[str, Any] = {}
+                    if live is not None:
+                        live_args["live_note"] = live_addendum(
+                            live.companies, live.failed, getattr(live, "picked", None))
+                    if asked:
+                        live_args["asked"] = asked
+                    memories = recalled.memories + live_memories
+                    # The model ends its answer with a machine-read follow-ups line.
+                    # The splitter holds that line back, so only the answer is streamed.
+                    splitter = FollowupSplitter()
                     async for delta in stream_answer(
-                        message, recalled.memories + live_memories, settings, model,
+                        message, memories, settings, model,
                         corrections=recalled.corrections, **live_args,
                     ):
-                        parts.append(delta)
-                        yield sse("token", {"t": delta})
+                        shown = splitter.feed(delta)
+                        if shown:
+                            parts.append(shown)
+                            yield sse("token", {"t": shown})
+                    shown = splitter.finish()
+                    if shown:
+                        parts.append(shown)
+                        yield sse("token", {"t": shown})
                     answer = "".join(parts).strip()
+                    if not answer:
+                        raise AnswerError(f"{model} returned no answer before the follow-ups line.")
                     answer_s, used_model = round(time.perf_counter() - started, 2), model
+                    # Model suggestions that pass every rule, else deterministic ones.
+                    try:
+                        followups = pick_followups(
+                            splitter.tail, question=message, memories=memories, asked=asked,
+                            live=live, corrections=recalled.corrections,
+                        )
+                    except Exception as error:  # suggestions are an extra, never fatal
+                        log.warning("Follow-ups failed: %s", type(error).__name__)
                 done: dict[str, Any] = {
                     "answer": answer,
                     "timing": {"recall_s": recalled.recall_s, "answer_s": answer_s},
@@ -781,6 +817,9 @@ def create_app(gateway: Any = None, store: Store | None = None,
                     done["capex"] = capex
                 if live is not None and live.companies:
                     done["live"] = live.done_field()
+                if followups:
+                    done["followups"] = followups
+                    yield sse("followups", {"items": followups})
                 yield sse("done", done)
             except AnswerError as error:
                 # The provider's error text stays in the server log.

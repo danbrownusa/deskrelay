@@ -675,6 +675,9 @@ def _reason(error: BaseException) -> str:
     return str(error) if isinstance(error, LiveDataError) else type(error).__name__
 
 
+PREWARM_TICKERS = ("MSFT", "NVDA", "AAPL", "AMZN", "GOOGL", "TSLA", "META")
+
+
 class LiveData:
     """EDGAR reader with in-memory TTL caches. One per app."""
 
@@ -712,6 +715,30 @@ class LiveData:
             return TickerIndex(await self._get(TICKERS_URL))
 
         return await self._cached("tickers", TICKERS_TTL_SECONDS, load)
+
+    async def prewarm(self, tickers) -> int:
+        """Fill the caches for tickers so the first chat after a start is not the slow one.
+
+        Never raises; returns how many companies were cached.
+        """
+        warmed = 0
+        try:
+            index = await self.tickers()
+        except Exception as error:
+            log.warning("Live SEC EDGAR prewarm: ticker list failed: %s", _reason(error))
+            return 0
+        for symbol in tickers:
+            company = index.by_ticker.get(symbol)
+            if company is None:
+                continue
+            try:
+                await self.company_facts(company)
+                warmed += 1
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                log.warning("Live SEC EDGAR prewarm for %s failed: %s", symbol, _reason(error))
+        return warmed
 
     async def company_facts(self, company: Company) -> CompanyFacts:
         async def load() -> CompanyFacts:
