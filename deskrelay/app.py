@@ -2,8 +2,10 @@
 
 Run: ``~/deskrelay-venv/bin/uvicorn deskrelay.app:app --port 8000``
 
-The ``X-User`` header names the demo user. Tenant and datasets are derived from that
-user in ``deskrelay.policy``; nothing the client sends selects a dataset. ``session_id``
+The ``X-User`` header names the demo user. ``deskrelay.security.require_user`` checks it
+on every ``/api`` route except the bootstrap ones (health, users, models). Tenant and
+datasets are derived from that user in ``deskrelay.policy``; nothing the client sends
+selects a dataset. ``session_id``
 is a client conversation id and is never passed to Cognee. All memory access goes
 through ``MemoryGateway``; this module never imports cognee.
 
@@ -22,12 +24,12 @@ import re
 import time
 import uuid
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 from typing import Any, AsyncIterator, Literal
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -37,7 +39,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from deskrelay.answer import NO_MEMORY_ANSWER, AnswerError, stream_answer
 from deskrelay.config import DEFAULT_DATA_DIR, REPO_ROOT, ConfigError, Settings, load_settings
 from deskrelay.memory import FOUND, MemoryGateway, MemoryGatewayError
-from deskrelay.policy import SHARING_ORG, USERS, User, dataset_label, visible_to
+from deskrelay.policy import SHARING_ORG, USERS, User, dataset_label, public_text, visible_to
+from deskrelay.security import DemoUser, install_security, require_user
 from deskrelay.seed import SEEDED_DATASETS, reseed
 from deskrelay.store import COMMITTED, FAILED, INDEXING, MEMORY_WRITTEN, PENDING, REMEMBERED, Store
 
@@ -100,8 +103,12 @@ class Recalled:
     memory_state: str
     datasets: list[dict[str, Any]]
     cards: list[dict[str, Any]]
-    context: str  # what the chat model is given; "" unless memory_state is ok
+    context: str  # the recalled text, labelled by dataset; "" unless memory_state is ok
     recall_s: float
+    # What the chat model is given: one memory card per recalled dataset (firm first),
+    # and the record ids of the corrections recall returned.
+    memories: list[dict[str, str]] = field(default_factory=list)
+    corrections: list[str] = field(default_factory=list)
 
 
 def _blocks(context: str) -> list[str]:
@@ -322,25 +329,22 @@ class Runtime:
             for item in contexts
         ]
         cards = build_cards(found, sources)
-        context = ""
-        if found:
-            # Firm memory first, then private notes, then the public record. The first
-            # line states what recall itself established: which corrections came back.
-            tier = {user.firm_dataset: 0, user.private_dataset: 1}
-            records = [card["record_id"] for card in cards if card.get("record_id")]
-            context = "\n\n".join(
-                [f"Approved analyst corrections recalled: {', '.join(records) or 'none'}"]
-                + [
-                    f"[{dataset_label(item.dataset)}]\n{item.context}"
-                    for item in sorted(found, key=lambda item: tier.get(item.dataset, 2))
-                ]
-            )
+        # Firm memory first, then private notes, then the public record: one memory
+        # card per dataset, which deskrelay.answer fences as data before the model.
+        tier = {user.firm_dataset: 0, user.private_dataset: 1}
+        memories = [
+            {"dataset": dataset_label(item.dataset), "context": item.context}
+            for item in sorted(found, key=lambda item: tier.get(item.dataset, 2))
+        ]
         return Recalled(
             memory_state=MEMORY_OK if found else MEMORY_EMPTY,
             datasets=datasets,
             cards=cards,
-            context=context,
+            context="\n\n".join(f"[{card['dataset']}]\n{card['context']}" for card in memories),
             recall_s=round(time.perf_counter() - started, 2),
+            memories=memories,
+            # What recall itself established: which approved corrections came back.
+            corrections=[card["record_id"] for card in cards if card.get("record_id")],
         )
 
     # -- corrections ---------------------------------------------------------------
@@ -426,7 +430,7 @@ def _correction_view(user: User, correction: dict[str, Any], *, full: bool = Fal
         "review_code": correction["review_code"],
     }
     if correction["error"]:
-        view["error"] = correction["error"]
+        view["error"] = public_text(correction["error"])
     if correction["remembered_at"]:
         view["seconds"] = round(correction["remembered_at"] - correction["created_at"], 2)
     if full:
@@ -466,7 +470,12 @@ def create_app(gateway: Any = None, store: Store | None = None,
                 except Exception:
                     pass
 
-    app = FastAPI(title="DeskRelay", version="0.1.0", lifespan=lifespan)
+    # /docs and /redoc load from a CDN, which the self-only CSP blocks, so they are off.
+    app = FastAPI(title="DeskRelay", version="0.1.0", lifespan=lifespan,
+                  docs_url=None, redoc_url=None, openapi_url=None)
+    # Security headers, the request body limit and the generic 500 handler: installed
+    # before any route or mount, as deskrelay.security asks.
+    install_security(app)
     app.state.runtime = runtime
 
     @app.exception_handler(StarletteHTTPException)
@@ -482,17 +491,17 @@ def create_app(gateway: Any = None, store: Store | None = None,
             problems.append(f"{where}: {item.get('msg', 'invalid')}")
         return JSONResponse({"detail": "; ".join(problems) or "Invalid request."}, status_code=422)
 
-    @app.exception_handler(Exception)
-    async def unexpected_error(_: Request, error: Exception) -> JSONResponse:
-        log.error("Unhandled error: %s", runtime.redact(type(error).__name__))
-        return JSONResponse({"detail": "Internal server error."}, status_code=500)
+    # Any other exception: install_security's handler answers 500 with a fixed body.
 
-    def current_user(x_user: str | None = Header(default=None, alias="X-User")) -> User:
-        if not x_user or not x_user.strip():
-            raise HTTPException(status_code=401, detail="Missing X-User header.")
-        user = USERS.get(x_user.strip().lower())
-        if user is None:
-            raise HTTPException(status_code=401, detail="Unknown user.")
+    def policy_user(demo: DemoUser) -> User:
+        """The policy user behind the persona ``require_user`` let in.
+
+        The ``DemoUser`` is the identity. The firm and the datasets it may read or write
+        come from ``deskrelay.policy`` for that id, never from the request.
+        """
+        user = USERS.get(demo.id)
+        if user is None or user.org != demo.org:
+            raise HTTPException(status_code=403, detail="Unknown user.")
         return user
 
     def visible_correction(record_id: str, user: User) -> dict[str, Any]:
@@ -521,7 +530,9 @@ def create_app(gateway: Any = None, store: Store | None = None,
         return {"default": names[0], "models": list(names)}
 
     @app.get("/api/tickets/{ticket_id}")
-    async def ticket(ticket_id: str, user: User = Depends(current_user)) -> dict[str, Any]:
+    async def ticket(ticket_id: str,
+                     demo: DemoUser = Depends(require_user)) -> dict[str, Any]:
+        user = policy_user(demo)
         found = runtime.store.get_ticket(ticket_id, user.org)
         if found is None:
             raise HTTPException(status_code=404, detail="Ticket not found.")
@@ -530,7 +541,9 @@ def create_app(gateway: Any = None, store: Store | None = None,
     # -- chat ------------------------------------------------------------------------
 
     @app.post("/api/recall")
-    async def recall(body: RecallBody, user: User = Depends(current_user)) -> dict[str, Any]:
+    async def recall(body: RecallBody,
+                     demo: DemoUser = Depends(require_user)) -> dict[str, Any]:
+        user = policy_user(demo)
         if not body.query.strip():
             raise HTTPException(status_code=422, detail="query: must not be blank")
         recalled = await runtime.recall_for(user, body.query.strip())
@@ -542,7 +555,9 @@ def create_app(gateway: Any = None, store: Store | None = None,
         }
 
     @app.post("/api/chat")
-    async def chat(body: ChatBody, user: User = Depends(current_user)) -> StreamingResponse:
+    async def chat(body: ChatBody,
+                   demo: DemoUser = Depends(require_user)) -> StreamingResponse:
+        user = policy_user(demo)
         message = body.message.strip()
         if not message:
             raise HTTPException(status_code=422, detail="message: must not be blank")
@@ -573,7 +588,10 @@ def create_app(gateway: Any = None, store: Store | None = None,
                         return
                     started = time.perf_counter()
                     parts: list[str] = []
-                    async for delta in stream_answer(message, recalled.context, settings, model):
+                    async for delta in stream_answer(
+                        message, recalled.memories, settings, model,
+                        corrections=recalled.corrections,
+                    ):
                         parts.append(delta)
                         yield sse("token", {"t": delta})
                     answer = "".join(parts).strip()
@@ -602,7 +620,8 @@ def create_app(gateway: Any = None, store: Store | None = None,
     # -- corrections -----------------------------------------------------------------
 
     @app.get("/api/corrections")
-    async def corrections(user: User = Depends(current_user)) -> list[dict[str, Any]]:
+    async def corrections(demo: DemoUser = Depends(require_user)) -> list[dict[str, Any]]:
+        user = policy_user(demo)
         return [
             _correction_view(user, row, full=True)
             for row in runtime.store.list_corrections(user.id, user.org)
@@ -610,7 +629,8 @@ def create_app(gateway: Any = None, store: Store | None = None,
 
     @app.post("/api/corrections", status_code=202)
     async def create_correction(body: CorrectionBody,
-                                user: User = Depends(current_user)) -> dict[str, Any]:
+                                demo: DemoUser = Depends(require_user)) -> dict[str, Any]:
+        user = policy_user(demo)
         if body.share == "org" and user.org != SHARING_ORG:
             raise HTTPException(
                 status_code=403,
@@ -657,12 +677,15 @@ def create_app(gateway: Any = None, store: Store | None = None,
                 "visible_to": visible_to(user, body.share), "review_code": review_code}
 
     @app.get("/api/corrections/{record_id}")
-    async def correction(record_id: str, user: User = Depends(current_user)) -> dict[str, Any]:
+    async def correction(record_id: str,
+                         demo: DemoUser = Depends(require_user)) -> dict[str, Any]:
+        user = policy_user(demo)
         return _correction_view(user, visible_correction(record_id, user))
 
     @app.post("/api/corrections/{record_id}/retry", status_code=202)
     async def retry_correction(record_id: str,
-                               user: User = Depends(current_user)) -> dict[str, Any]:
+                               demo: DemoUser = Depends(require_user)) -> dict[str, Any]:
+        user = policy_user(demo)
         found = visible_correction(record_id, user)
         if found["status"] != REMEMBERED and not runtime.indexing_now(record_id):
             runtime.store.set_status(record_id, INDEXING)
@@ -673,8 +696,10 @@ def create_app(gateway: Any = None, store: Store | None = None,
     # -- demo baseline ---------------------------------------------------------------
 
     @app.post("/api/admin/reset")
-    async def admin_reset(request: Request) -> dict[str, Any]:
+    async def admin_reset(request: Request,
+                          demo: DemoUser = Depends(require_user)) -> dict[str, Any]:
         """Wipe and reseed every dataset and the ticket store. Loopback clients only."""
+        policy_user(demo)
         disabled = os.environ.get("DESKRELAY_DISABLE_RESET", "").strip().lower()
         if disabled in {"1", "true", "yes", "on"} or not _is_loopback(request):
             raise HTTPException(status_code=403, detail="Reset is only available locally.")
@@ -683,18 +708,15 @@ def create_app(gateway: Any = None, store: Store | None = None,
             try:
                 summary = await reseed(runtime.gateway, runtime.store)
             except MemoryGatewayError as error:
-                raise HTTPException(status_code=503, detail=runtime.redact(str(error))[:500])
+                raise HTTPException(
+                    status_code=503, detail=public_text(runtime.redact(str(error)))[:500]
+                )
             runtime._health = None
+        # Datasets go out under their contract labels: user_maya is maya_private.
+        summary["forgotten"] = [dataset_label(name) for name in summary.get("forgotten", [])]
         return {"status": "ok", **summary}
 
-    # -- security hook and static front end --------------------------------------------
-
-    try:
-        from deskrelay.security import install_security
-
-        install_security(app)
-    except ImportError:
-        pass
+    # -- static front end --------------------------------------------------------------
 
     if STATIC_DIR.is_dir():
         app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")

@@ -8,6 +8,7 @@ output ever names a dataset.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from deskrelay.memory import PUBLIC_FILINGS, firm_dataset, user_dataset
@@ -65,6 +66,16 @@ def dataset_label(internal: str) -> str:
     if internal.startswith(_PRIVATE_PREFIX):
         return f"{internal[len(_PRIVATE_PREFIX):]}{_PRIVATE_SUFFIX}"
     return internal
+
+
+_INTERNAL_PRIVATE = re.compile(
+    rf"\b{_PRIVATE_PREFIX}(?:{'|'.join(re.escape(user_id) for user_id in USERS)})\b"
+)
+
+
+def public_text(text: str) -> str:
+    """``text`` with internal private dataset names shown as their contract labels."""
+    return _INTERNAL_PRIVATE.sub(lambda found: dataset_label(found.group(0)), text)
 
 
 def visible_to(user: User, share: str) -> str:

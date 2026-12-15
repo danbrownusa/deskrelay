@@ -29,6 +29,8 @@ sys.path.insert(0, str(REPO_ROOT))
 
 DEFAULT_URL = os.environ.get("DESKRELAY_URL", "http://127.0.0.1:8000")
 RESET_TIMEOUT_SECONDS = 600
+# Every /api route but health, users and models needs an allowlisted X-User persona.
+RESET_USER = os.environ.get("DESKRELAY_RESET_USER", "maya")
 
 
 def server_is_up(url: str) -> bool:
@@ -45,7 +47,10 @@ def reset_via_server(url: str) -> int:
 
     started = time.perf_counter()
     try:
-        response = httpx.post(f"{url}/api/admin/reset", timeout=RESET_TIMEOUT_SECONDS)
+        response = httpx.post(
+            f"{url}/api/admin/reset", headers={"X-User": RESET_USER},
+            timeout=RESET_TIMEOUT_SECONDS,
+        )
     except httpx.HTTPError as error:
         print(f"[seed] reset request failed: {type(error).__name__}")
         return 1
