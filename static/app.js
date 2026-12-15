@@ -495,19 +495,62 @@
     return info.label + (info.detail ? ' · ' + info.detail : '');
   }
 
+  // A live card (card.live === true) holds figures fetched from SEC EDGAR for this answer.
+  function cardInfo(card) {
+    if (card && card.live === true) return { kind: 'live', label: 'Live · SEC EDGAR', detail: '', iconName: 'doc' };
+    return classifyDataset(card && card.dataset);
+  }
+
+  // Only links to the SEC's own sites are ever made clickable.
+  function secUrl(value) {
+    const text = str(value);
+    if (text.indexOf('https://www.sec.gov/') !== 0 && text.indexOf('https://data.sec.gov/') !== 0) return '';
+    try {
+      const url = new URL(text);
+      const host = url.hostname === 'www.sec.gov' || url.hostname === 'data.sec.gov';
+      return url.protocol === 'https:' && host && !url.username && !url.password && !url.port ? url.href : '';
+    } catch (err) {
+      return '';
+    }
+  }
+
+  function buildLiveLinks(card) {
+    const wrap = el('div', { class: 'ev-links' });
+    const seen = [];
+    function add(label, value) {
+      const href = secUrl(value);
+      if (!href || seen.indexOf(href) !== -1 || seen.length >= 4) return;
+      seen.push(href);
+      wrap.appendChild(el('a', {
+        class: 'ev-link', href: href, target: '_blank', rel: 'noopener noreferrer',
+        text: str(label).slice(0, 60) || 'View on SEC EDGAR',
+      }));
+    }
+    (Array.isArray(card.links) ? card.links : []).forEach(function (link) {
+      if (link && typeof link === 'object') add(link.label, link.url);
+    });
+    if (!seen.length) add('View on SEC EDGAR', card.url);
+    return seen.length ? wrap : null;
+  }
+
   function buildEvidenceCard(card) {
     const c = card && typeof card === 'object' ? card : {};
-    const info = classifyDataset(c.dataset);
-    const top = el('div', { class: 'ev-top' }, el('span', { class: 'ev-label', text: datasetLabel(info) }));
+    const info = cardInfo(c);
+    const live = info.kind === 'live';
+    const top = el('div', { class: 'ev-top' },
+      el('span', { class: 'ev-label' },
+        live ? el('span', { class: 'live-dot', 'aria-hidden': 'true' }) : null,
+        datasetLabel(info)));
     if (str(c.record_id)) top.appendChild(el('span', { class: 'ev-id', text: c.record_id }));
     return el(
       'div',
-      { class: 'ev ev-' + info.kind, title: str(c.dataset) },
+      { class: 'ev ev-' + info.kind + (live && c.error === true ? ' ev-live-error' : ''), title: str(c.dataset) },
       el('span', { class: 'ev-tile' }, icon(info.iconName)),
       el('div', { class: 'ev-body' },
         top,
         el('div', { class: 'ev-source', text: str(c.source) || 'Unknown source' }),
-        el('div', { class: 'ev-snippet', text: str(c.snippet) }))
+        el('div', { class: 'ev-snippet', text: str(c.snippet) }),
+        live ? buildLiveLinks(c) : null)
     );
   }
 
@@ -655,7 +698,7 @@
     const seen = [];
     const cards = evidence && Array.isArray(evidence.cards) ? evidence.cards : [];
     cards.forEach(function (card) {
-      const info = classifyDataset(card && card.dataset);
+      const info = cardInfo(card);
       const label = datasetLabel(info);
       if (seen.indexOf(label) !== -1) return;
       seen.push(label);

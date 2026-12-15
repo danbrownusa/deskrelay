@@ -554,6 +554,16 @@ def create_app(gateway: Any = None, store: Store | None = None,
             "recall_s": recalled.recall_s,
         }
 
+    # Live SEC EDGAR facts for real public companies named in a question
+    # (deskrelay.live): the shared public layer, the same for every analyst and never
+    # written to a dataset. On for the real app; an app built around an injected
+    # gateway (tests, scripts) has none unless it sets app.state.live itself. Imported
+    # here so the feature stays in this one hunk.
+    from deskrelay.answer import live_addendum
+    from deskrelay.live import LiveData, live_enabled
+
+    app.state.live = LiveData() if gateway is None and live_enabled() else None
+
     @app.post("/api/chat")
     async def chat(body: ChatBody,
                    demo: DemoUser = Depends(require_user)) -> StreamingResponse:
@@ -569,16 +579,34 @@ def create_app(gateway: Any = None, store: Store | None = None,
         # body.session_id is a client conversation id only. It is not used for recall
         # and is never passed to Cognee, so no memory lane is shared between sessions.
 
+        live_source = getattr(app.state, "live", None)
+
         async def events() -> AsyncIterator[str]:
+            # Live SEC EDGAR facts are looked up beside recall. When the question names
+            # no real public company the lookup returns None, and every event below is
+            # exactly what it was before live data existed.
+            live_task = (
+                asyncio.ensure_future(live_source.lookup(message))
+                if live_source is not None else None
+            )
             try:
                 recalled = await runtime.recall_for(user, message)
+                live = None
+                if live_task is not None:
+                    try:
+                        live = await live_task
+                    except Exception as error:  # live data is an extra, never fatal
+                        log.warning("Live lookup failed: %s", type(error).__name__)
+                # Live cards follow the memory cards; memory_state describes memory only.
+                live_cards = live.evidence_cards() if live is not None else []
+                live_memories = live.memory_cards() if live is not None else []
                 yield sse("evidence", {"memory_state": recalled.memory_state,
-                                       "cards": recalled.cards})
+                                       "cards": recalled.cards + live_cards})
                 answer_s, used_model = 0.0, None
-                if recalled.memory_state == MEMORY_OFFLINE:
+                if recalled.memory_state == MEMORY_OFFLINE and not live_memories:
                     answer = OFFLINE_ANSWER
                     yield sse("token", {"t": answer})
-                elif recalled.memory_state == MEMORY_EMPTY:
+                elif recalled.memory_state == MEMORY_EMPTY and not live_memories:
                     answer = NO_MEMORY_ANSWER
                     yield sse("token", {"t": answer})
                 else:
@@ -588,9 +616,14 @@ def create_app(gateway: Any = None, store: Store | None = None,
                         return
                     started = time.perf_counter()
                     parts: list[str] = []
+                    # Only a question that named a public company adds the live note.
+                    live_args = (
+                        {"live_note": live_addendum(live.companies, live.failed)}
+                        if live is not None else {}
+                    )
                     async for delta in stream_answer(
-                        message, recalled.memories, settings, model,
-                        corrections=recalled.corrections,
+                        message, recalled.memories + live_memories, settings, model,
+                        corrections=recalled.corrections, **live_args,
                     ):
                         parts.append(delta)
                         yield sse("token", {"t": delta})
@@ -605,12 +638,17 @@ def create_app(gateway: Any = None, store: Store | None = None,
                 capex = capex_summary(message, answer, recalled)
                 if capex and recalled.memory_state == MEMORY_OK:
                     done["capex"] = capex
+                if live is not None and live.companies:
+                    done["live"] = live.done_field()
                 yield sse("done", done)
             except AnswerError as error:
                 yield sse("error", {"message": runtime.redact(str(error))[:500]})
             except Exception as error:
                 log.error("Chat failed: %s", runtime.redact(type(error).__name__))
                 yield sse("error", {"message": "The answer could not be completed."})
+            finally:
+                if live_task is not None and not live_task.done():
+                    live_task.cancel()
 
         return StreamingResponse(
             events(), media_type="text/event-stream",
