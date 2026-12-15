@@ -128,6 +128,12 @@
   }
 
   /* ---- chat ---- */
+  var MOCK_FOLLOWUPS = [
+    "How does the firm's working capex figure compare with the public filing?",
+    'What share of total capex is the pilot program?',
+    'Which filing and fiscal period does the capex figure come from?'
+  ];
+
   function buildScript(user, message) {
     var northstar = user.org === 'Northstar';
     var aboutCapex = /capex|capital|pilot|spend|invest/i.test(message);
@@ -213,11 +219,15 @@
         });
         at += 60;
         var answerS = Number(((at - recallMs) / 1000).toFixed(2));
+        // Mock mode suggests the same three follow-ups after every answer it can reach memory for.
+        var followups = script.evidence.memory_state === 'offline' ? null : MOCK_FOLLOWUPS.slice();
         timers.push(window.setTimeout(function () {
+          if (followups) send('followups', { items: followups });
           send('done', {
             answer: script.answer,
             timing: { recall_s: recallMs / 1000, answer_s: answerS },
-            capex: script.capex
+            capex: script.capex,
+            followups: followups || undefined
           });
           if (!closed) {
             closed = true;

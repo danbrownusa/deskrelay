@@ -420,6 +420,26 @@ button:focus-visible, select:focus-visible { outline: 2px solid var(--blue); out
 .chip:hover:not(:disabled) { background: var(--blue-100); }
 .chip:disabled { opacity: 0.55; cursor: not-allowed; }
 
+/* Suggested follow-up questions under an answer */
+.followups { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.followups:empty { display: none; }
+.followup {
+  padding: 5px 12px;
+  border: 1px solid var(--blue-200);
+  border-radius: 999px;
+  background: var(--blue-50);
+  color: var(--blue-600);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+.followup:hover:not(:disabled) { background: var(--blue-100); }
+.followup:disabled { opacity: 0.55; cursor: not-allowed; }
+
 .composer {
   flex: 0 0 auto;
   display: flex;
