@@ -537,7 +537,7 @@ class LiveChatTests(unittest.TestCase):
         self.gateway.offline = True
         offline = dict(self.chat(ZZFX_QUESTION))
         self.assertEqual(offline["evidence"]["memory_state"], "offline")
-        self.assertEqual(offline["done"]["answer"], self.answer)
+        self.assertNotEqual(offline["done"]["answer"], self.answer)  # offline firm memory is never bypassed
 
     def test_an_edgar_failure_still_answers_with_a_graceful_note(self) -> None:
         self.use_live()

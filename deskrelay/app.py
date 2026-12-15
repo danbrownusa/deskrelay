@@ -725,7 +725,7 @@ def create_app(gateway: Any = None, store: Store | None = None,
                 yield sse("evidence", {"memory_state": recalled.memory_state,
                                        "cards": recalled.cards + live_cards})
                 answer_s, used_model = 0.0, None
-                if recalled.memory_state == MEMORY_OFFLINE and not live_memories:
+                if recalled.memory_state == MEMORY_OFFLINE:
                     answer = OFFLINE_ANSWER
                     yield sse("token", {"t": answer})
                 elif recalled.memory_state == MEMORY_EMPTY and not live_memories:
