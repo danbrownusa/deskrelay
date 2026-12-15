@@ -1,0 +1,44 @@
+You are building the DeskRelay front end in this repo (git worktree on branch feat/ui). HARD time limit: finish within ~25 minutes. Do NOT touch any backend Python code (deskrelay/, scripts/, tests/). Only create files under static/ (static/index.html, static/app.css, static/app.js, and optionally static/mock.js). Do NOT commit; I will commit. Never read or print .env or secrets.
+
+DeskRelay = Track 5 "Company Brain" hackathon app, multi-tenant Cognee memory. Demo story: fictional company Voltara has $80M total capex incl. a $20M pilot (core $60M). The model double-counts to $100M. Maya Chen (Northstar analyst) corrects it on mock Jira ticket R-17 and shares the correction with her firm. Ben (Northstar) gets the correction in a fresh session. Omar (Meridian, rival firm) does not.
+
+Design: match docs/ui/mockup.png (look at it) — "Clean light fintech": white background, blue (#2563eb-ish) and mint (#10b981/#d1fae5-ish) accents, rounded cards with soft shadows, avatar circles with initials, a Core 75% / Pilot 25% donut chart drawn in inline SVG, colored icon tiles (inline SVG or unicode, no external assets). Vanilla JS, no build step, no CDNs, no external fonts (system font stack). Responsive enough for a 1440x900 laptop demo.
+
+Required features:
+1. Persona switcher (Maya, Ben, Omar from GET /api/users; fallback hardcoded) that sets the X-User header on ALL API calls; show avatar, name, org.
+2. Model dropdown populated from GET /api/models (select default).
+3. ChatGPT-like streaming chat: POST /api/chat and parse the text/event-stream response with fetch + ReadableStream (NOT EventSource, since it is POST). Handle events evidence, token, done, error. Minimal markdown rendering (paragraphs, **bold**, *italic*, `code`, bullet lists, line breaks) implemented by building DOM nodes — NEVER innerHTML of untrusted text. Show timing from done (recall_s, answer_s). If done has capex, update the donut chart + totals.
+4. Evidence cards labeled by dataset: public_filings -> "Public filing", northstar_brain/meridian_brain -> "Firm memory" (+ firm name), <user>_private -> "Your memory"; different colored tiles per type; show source, snippet. memory_state empty -> "No memories yet" note; offline -> "Memory offline" pill.
+5. R-17 ticket panel from GET /api/tickets/R-17: title, status, proposed $100M vs corrected $80M, a textarea prefilled with Maya's correction ("Total capex is $80M: $60M core + $20M pilot. The $20M pilot is already included in the $80M — do not add it again."), an "Approve & share" button (POST /api/corrections {ticket_id:"R-17",text,share:"org"}), with the text "Visible only to Northstar analysts" beside it. The button is disabled while indexing (prevents double submit). Then poll GET /api/corrections/{record_id} every 1.5s until remembered/failed. Only Northstar personas can approve (Omar sees panel disabled / "Northstar only").
+6. Memory state pills: Indexing (animated) / Remembered (mint) / Failed + Retry button (POST /api/corrections/{id}/retry) / Memory offline (from GET /api/health memory=offline or memory_state offline).
+7. "Fresh session" button: clears chat, generates a new session_id (crypto.randomUUID with fallback), keeps persona.
+8. Suggested prompt chip: "What is Voltara's total capex, including the pilot?"
+9. ?mock=1 mode: canned responses for every endpoint with no backend (simulate SSE token streaming with timers). Mock must tell the demo story: before Maya's correction is remembered, answers say $100M (wrong, double-counted) with only public filing evidence; after the correction is remembered, Maya and Ben get $80M ($60M core + $20M pilot) with a "Firm memory" evidence card; Omar always gets only public filing + Meridian firm memory evidence and never sees Northstar's correction. Mock indexing takes ~3s then remembered. Store mock state in memory (module variables) so switching persona keeps the shared correction.
+10. Show a small "MOCK MODE" badge when ?mock=1.
+
+Security (Snyk score): escape all rendered text, use textContent/createElement only, no eval, no inline event handlers (use addEventListener), add a meta Content-Security-Policy "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'" (so no inline <style>/<script> — put everything in app.css / app.js / mock.js). Errors shown to user from JSON {"detail"} as text.
+
+Implement EXACTLY this API contract (paths relative, e.g. fetch('/api/chat')):
+
+# DeskRelay API contract (frozen 1:55 PT; additive changes only)
+FastAPI serves static front end from /static (index.html at /).
+Personas: maya (Northstar analyst), ben (Northstar analyst), omar (Meridian analyst). Header `X-User: maya|ben|omar` selects user (demo auth).
+
+GET  /api/health            -> {"status":"ok","memory":"ok|offline"}
+GET  /api/users             -> [{"id":"maya","name":"Maya Chen","org":"Northstar","role":"Analyst","avatar":"MC"}, ...]
+GET  /api/models            -> {"default":"gpt-4o-mini","models":["gpt-4o-mini", ...]}
+POST /api/chat              body {"message":str,"model":str?,"session_id":str?}
+     -> text/event-stream. events:
+        event: evidence  data {"memory_state":"ok|empty|offline","cards":[{"dataset":"public_filings|northstar_brain|meridian_brain|<user>_private","source":str,"snippet":str,"record_id":str?}]}
+        event: token     data {"t":str}
+        event: done      data {"answer":str,"timing":{"recall_s":float,"answer_s":float},"capex":{"core_m":60,"pilot_m":20,"total_m":80}?}
+        event: error     data {"message":str}
+GET  /api/tickets/R-17      -> {"id":"R-17","title":str,"status":"open|approved","proposed_total_m":100,"corrected_total_m":80?,"notes":str}
+POST /api/corrections       body {"ticket_id":"R-17","text":str,"share":"org|private"}
+     -> 202 {"record_id":str,"status":"indexing","visible_to":"Northstar analysts"}
+GET  /api/corrections/{record_id} -> {"record_id":str,"status":"indexing|remembered|failed","error":str?}
+POST /api/corrections/{record_id}/retry -> 202 same as above (idempotent; never duplicates ticket action)
+Errors: JSON {"detail":str}; never leak stack traces or keys.
+
+
+When done, quickly self-check: run `node --check static/app.js` (and mock.js if created) if node exists. Print a short summary of files created.
