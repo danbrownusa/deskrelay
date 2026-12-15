@@ -1,0 +1,1260 @@
+/*
+ * DeskRelay front end — vanilla JS, no build step, no dependencies.
+ *
+ * Security: every piece of server- or user-supplied text is rendered with
+ * textContent / createElement only (no HTML-string sinks), nothing is evaluated
+ * dynamically, all handlers use addEventListener, and the page ships a strict CSP
+ * (script-src 'self'; style-src 'self').
+ */
+(function () {
+  'use strict';
+
+  const query = new URLSearchParams(window.location.search);
+  const MOCK = query.get('mock') === '1' && !!window.DeskRelayMock;
+
+  const TICKET_ID = 'R-17';
+  const TICKET_ORG = 'Northstar';
+  const POLL_MS = 1500;
+  const HEALTH_MS = 30000;
+  const MAX_POLL_ERRORS = 8;
+  const DEFAULT_CORRECTION =
+    'Total capex is $80M: $60M core + $20M pilot. The $20M pilot is already included in the $80M — do not add it again.';
+  const FALLBACK_USERS = [
+    { id: 'maya', name: 'Maya Chen', org: 'Northstar', role: 'Analyst', avatar: 'MC' },
+    { id: 'ben', name: 'Ben Carter', org: 'Northstar', role: 'Analyst', avatar: 'BC' },
+    { id: 'omar', name: 'Omar Haddad', org: 'Meridian', role: 'Analyst', avatar: 'OH' }
+  ];
+  const KEY_PERSONA = 'deskrelay.persona';
+  const KEY_RECORD = MOCK ? 'deskrelay.record.mock' : 'deskrelay.record';
+
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const ICONS = {
+    spark: ['M12 3l2.1 6.3 6.4 2.2-6.4 2.2L12 20l-2.1-6.3-6.4-2.2 6.4-2.2z'],
+    doc: ['M7 3h7l5 5v12a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z', 'M14 3v5h5', 'M9 13h6M9 17h6'],
+    firm: [
+      'M9 11a3.5 3.5 0 1 0 0-7a3.5 3.5 0 0 0 0 7z',
+      'M2.5 20a6.5 6.5 0 0 1 13 0',
+      'M16 4.2a3.5 3.5 0 0 1 0 6.6',
+      'M18 14.2a6.5 6.5 0 0 1 3.5 5.8'
+    ],
+    lock: ['M6 11h12a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1z', 'M8 11V8a4 4 0 0 1 8 0v3'],
+    check: ['M5 12.5l4.5 4.5L19 7.5'],
+    alert: ['M12 4l9 16H3z', 'M12 10v4M12 17v.5']
+  };
+  const DONUT_R = 56;
+  const DONUT_CENTER = 80;
+  const DONUT_LEN = 2 * Math.PI * DONUT_R;
+
+  const $ = {};
+  const state = {
+    users: FALLBACK_USERS.slice(),
+    user: FALLBACK_USERS[0],
+    model: '',
+    sessionId: '',
+    streaming: false,
+    abort: null,
+    runId: 0,
+    healthOffline: false,
+    evidenceOffline: false,
+    serverDown: false,
+    ticket: null,
+    ticketError: '',
+    capex: null,
+    draft: DEFAULT_CORRECTION,
+    correction: { recordId: '', status: 'idle', error: '', visibleTo: '', busy: false }
+  };
+  let pollTimer = null;
+  let pollInFlight = false;
+  let pollErrors = 0;
+  let memoryRowKey = null;
+
+  /* ------------------------------------------------------------------ utils */
+
+  function str(value) {
+    return typeof value === 'string' ? value : '';
+  }
+
+  function num(value) {
+    return typeof value === 'number' && isFinite(value) ? value : null;
+  }
+
+  function money(millions) {
+    return '$' + Math.round(millions * 10) / 10 + 'M';
+  }
+
+  function errorText(err) {
+    if (err instanceof TypeError) return 'Cannot reach the DeskRelay server.';
+    const message = err && typeof err.message === 'string' ? err.message : '';
+    return message || 'Something went wrong.';
+  }
+
+  /** Build an element. Text is always set via textContent / text nodes. */
+  function el(tag, attrs) {
+    const node = document.createElement(tag);
+    if (attrs) {
+      Object.keys(attrs).forEach(function (key) {
+        const value = attrs[key];
+        if (value === null || value === undefined || value === false) return;
+        if (key === 'class') node.className = value;
+        else if (key === 'text') node.textContent = String(value);
+        else node.setAttribute(key, value === true ? '' : String(value));
+      });
+    }
+    for (let i = 2; i < arguments.length; i += 1) {
+      const child = arguments[i];
+      if (child === null || child === undefined || child === false) continue;
+      node.appendChild(typeof child === 'string' ? document.createTextNode(child) : child);
+    }
+    return node;
+  }
+
+  function icon(name, extraClass) {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('class', 'icon' + (extraClass ? ' ' + extraClass : ''));
+    (ICONS[name] || ICONS.doc).forEach(function (d) {
+      const path = document.createElementNS(SVG_NS, 'path');
+      path.setAttribute('d', d);
+      svg.appendChild(path);
+    });
+    return svg;
+  }
+
+  function pill(cls, text, lead) {
+    let leadNode;
+    if (lead === 'spinner') leadNode = el('span', { class: 'spinner' });
+    else if (lead === 'check' || lead === 'alert') leadNode = icon(lead, 'icon-xs');
+    else leadNode = el('span', { class: 'dot' });
+    return el('span', { class: 'pill ' + cls }, leadNode, el('span', { text: text }));
+  }
+
+  function storageGet(key) {
+    try {
+      return window.sessionStorage.getItem(key) || '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function storageSet(key, value) {
+    try {
+      if (value) window.sessionStorage.setItem(key, value);
+      else window.sessionStorage.removeItem(key);
+    } catch (_) {
+      /* storage unavailable (private mode): state simply is not persisted */
+    }
+  }
+
+  function newSessionId() {
+    const c = window.crypto;
+    if (c && typeof c.randomUUID === 'function') return c.randomUUID();
+    if (c && typeof c.getRandomValues === 'function') {
+      const b = c.getRandomValues(new Uint8Array(16));
+      b[6] = (b[6] & 0x0f) | 0x40;
+      b[8] = (b[8] & 0x3f) | 0x80;
+      const h = Array.prototype.map.call(b, function (x) {
+        return (x < 16 ? '0' : '') + x.toString(16);
+      });
+      return (
+        h.slice(0, 4).join('') + '-' + h.slice(4, 6).join('') + '-' + h.slice(6, 8).join('') + '-' +
+        h.slice(8, 10).join('') + '-' + h.slice(10).join('')
+      );
+    }
+    return 'session-' + Date.now().toString(36) + '-' + Math.floor(performance.now() * 1000).toString(36);
+  }
+
+  function initials(name) {
+    return name
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map(function (part) { return part.charAt(0).toUpperCase(); })
+      .join('');
+  }
+
+  function titleCase(word) {
+    return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
+  }
+
+  function canApprove(user) {
+    return str(user && user.org).trim().toLowerCase() === TICKET_ORG.toLowerCase();
+  }
+
+  /* -------------------------------------------------------------------- api */
+
+  /** Every API call goes through here so the X-User header is always set. */
+  function apiFetch(path, options) {
+    const opts = Object.assign({ method: 'GET' }, options || {});
+    const headers = Object.assign({ Accept: 'application/json' }, opts.headers || {});
+    headers['X-User'] = state.user.id;
+    if (opts.body !== undefined && opts.body !== null) headers['Content-Type'] = 'application/json';
+    opts.headers = headers;
+    opts.credentials = 'same-origin';
+    opts.cache = 'no-store';
+    return MOCK ? window.DeskRelayMock.fetch(path, opts) : window.fetch(path, opts);
+  }
+
+  /** Turn a non-2xx response into an Error carrying the server's {"detail"} text. */
+  async function errorFromResponse(res) {
+    let message = 'Request failed (' + res.status + ').';
+    try {
+      const body = await res.json();
+      if (body && typeof body.detail === 'string' && body.detail) {
+        message = body.detail;
+      } else if (body && Array.isArray(body.detail)) {
+        const parts = body.detail
+          .map(function (item) { return item && typeof item.msg === 'string' ? item.msg : ''; })
+          .filter(Boolean);
+        if (parts.length) message = parts.join('; ');
+      }
+    } catch (_) {
+      /* non-JSON error body: keep the generic message */
+    }
+    const err = new Error(message);
+    err.status = res.status;
+    return err;
+  }
+
+  async function apiJson(path, options) {
+    const res = await apiFetch(path, options);
+    if (!res.ok) throw await errorFromResponse(res);
+    return res.json();
+  }
+
+  /* --------------------------------------------------------------- personas */
+
+  function normalizeUser(raw) {
+    if (!raw || typeof raw.id !== 'string' || !/^[\w.-]{1,64}$/.test(raw.id)) return null;
+    const name = str(raw.name).trim() || raw.id;
+    return {
+      id: raw.id,
+      name: name,
+      org: str(raw.org).trim() || 'Unknown firm',
+      role: str(raw.role).trim(),
+      avatar: (str(raw.avatar).trim() || initials(name)).slice(0, 3)
+    };
+  }
+
+  function avatarNode(user, extraClass) {
+    const tone = Math.max(0, state.users.findIndex(function (u) { return u.id === user.id; })) % 4;
+    return el('span', {
+      class: 'avatar' + (extraClass ? ' ' + extraClass : ''),
+      'data-tone': tone,
+      'aria-hidden': 'true',
+      text: user.avatar
+    });
+  }
+
+  function orgLine(user) {
+    return user.org + (user.role ? ' · ' + user.role : '');
+  }
+
+  function renderPersona() {
+    const user = state.user;
+    const tone = Math.max(0, state.users.findIndex(function (u) { return u.id === user.id; })) % 4;
+    $.personaAvatar.textContent = user.avatar;
+    $.personaAvatar.setAttribute('data-tone', tone);
+    $.personaName.textContent = user.name;
+    $.personaOrg.textContent = orgLine(user);
+
+    const others = [];
+    state.users.forEach(function (u) {
+      if (u.org !== user.org && others.indexOf(u.org) === -1) others.push(u.org);
+    });
+    $.tenantText.textContent =
+      'Tenant: ' + user.org + (others.length ? ' – isolated from ' + others.join(', ') : '');
+  }
+
+  function renderPersonaMenu() {
+    $.personaMenu.replaceChildren();
+    state.users.forEach(function (user) {
+      const selected = user.id === state.user.id;
+      const button = el(
+        'button',
+        { type: 'button', class: 'persona-item', role: 'option', 'aria-selected': selected ? 'true' : 'false', 'data-user': user.id },
+        avatarNode(user),
+        el('span', { class: 'persona-text' },
+          el('span', { class: 'persona-name', text: user.name }),
+          el('span', { class: 'persona-org', text: orgLine(user) })),
+        selected ? icon('check', 'check') : null
+      );
+      $.personaMenu.appendChild(el('li', { role: 'presentation' }, button));
+    });
+  }
+
+  function openPersonaMenu() {
+    $.personaMenu.hidden = false;
+    $.personaBtn.setAttribute('aria-expanded', 'true');
+  }
+
+  function closePersonaMenu() {
+    $.personaMenu.hidden = true;
+    $.personaBtn.setAttribute('aria-expanded', 'false');
+  }
+
+  function selectPersona(id) {
+    closePersonaMenu();
+    const next = state.users.find(function (u) { return u.id === id; });
+    if (!next || next.id === state.user.id) return;
+    state.user = next;
+    storageSet(KEY_PERSONA, next.id);
+    renderPersona();
+    renderPersonaMenu();
+    // A different analyst never sees the previous analyst's chat, evidence or ticket data.
+    state.ticket = null;
+    state.ticketError = '';
+    resetConversation();
+    renderTicket();
+    loadTicket();
+    refreshHealth();
+    syncCorrection();
+  }
+
+  async function loadUsers(wanted) {
+    try {
+      const list = await apiJson('/api/users');
+      const clean = Array.isArray(list) ? list.map(normalizeUser).filter(Boolean) : [];
+      if (clean.length) state.users = clean;
+    } catch (_) {
+      /* keep the hardcoded fallback personas */
+    }
+    const current = state.user.id;
+    state.user =
+      state.users.find(function (u) { return u.id === wanted; }) ||
+      state.users.find(function (u) { return u.id === current; }) ||
+      state.users[0];
+    renderPersona();
+    renderPersonaMenu();
+    renderTicket();
+    if (!$.messages.querySelector('.msg')) $.messages.replaceChildren(buildWelcome());
+  }
+
+  /* ----------------------------------------------------------------- models */
+
+  async function loadModels() {
+    let models = [];
+    let preferred = '';
+    try {
+      const data = await apiJson('/api/models');
+      if (data && Array.isArray(data.models)) {
+        models = data.models.filter(function (m) { return typeof m === 'string' && m; });
+      }
+      preferred = str(data && data.default);
+    } catch (_) {
+      /* fall through to "server default" */
+    }
+    if (preferred && models.indexOf(preferred) === -1) models.unshift(preferred);
+
+    $.modelSelect.replaceChildren();
+    if (!models.length) {
+      $.modelSelect.appendChild(new Option('Server default', ''));
+      $.modelSelect.disabled = true;
+      state.model = '';
+      return;
+    }
+    models.forEach(function (name) {
+      $.modelSelect.appendChild(new Option(name, name));
+    });
+    state.model = models.indexOf(state.model) !== -1 ? state.model : preferred || models[0];
+    $.modelSelect.value = state.model;
+    $.modelSelect.disabled = false;
+  }
+
+  /* ----------------------------------------------------------------- health */
+
+  function isMemoryOffline() {
+    return state.healthOffline || state.evidenceOffline;
+  }
+
+  function renderMemoryPills() {
+    const offline = isMemoryOffline();
+    let cls = 'pill-ok';
+    let text = 'Memory online';
+    if (state.serverDown) {
+      cls = 'pill-failed';
+      text = 'Server unreachable';
+    } else if (offline) {
+      cls = 'pill-offline';
+      text = 'Memory offline';
+    }
+    $.memoryPill.className = 'pill ' + cls;
+    $.memoryPillText.textContent = text;
+    $.evidenceOffline.hidden = !offline;
+    renderCorrectionState();
+  }
+
+  async function refreshHealth() {
+    try {
+      const health = await apiJson('/api/health');
+      state.healthOffline = !!health && health.memory === 'offline';
+      state.serverDown = false;
+    } catch (_) {
+      state.serverDown = true;
+    }
+    renderMemoryPills();
+  }
+
+  /* --------------------------------------------------------------- markdown */
+
+  // Linear-time inline tokens: **bold**, *italic*, `code`. No nesting, no links, no HTML.
+  const INLINE_RE = /\*\*([^*\n]+)\*\*|\*([^*\s][^*\n]*)\*|`([^`\n]+)`/g;
+
+  function appendInline(parent, text) {
+    let last = 0;
+    let match;
+    INLINE_RE.lastIndex = 0;
+    while ((match = INLINE_RE.exec(text)) !== null) {
+      if (match.index > last) parent.appendChild(document.createTextNode(text.slice(last, match.index)));
+      if (match[1] !== undefined) parent.appendChild(el('strong', { text: match[1] }));
+      else if (match[2] !== undefined) parent.appendChild(el('em', { text: match[2] }));
+      else parent.appendChild(el('code', { text: match[3] }));
+      last = match.index + match[0].length;
+    }
+    if (last < text.length) parent.appendChild(document.createTextNode(text.slice(last)));
+  }
+
+  /** Minimal markdown -> DOM nodes (paragraphs, line breaks, bullet/numbered lists, bold, italic, code). */
+  function renderMarkdown(source) {
+    const frag = document.createDocumentFragment();
+    const lines = String(source).replace(/\r\n?/g, '\n').split('\n');
+    let para = [];
+    let list = null;
+    let listTag = '';
+
+    function flushPara() {
+      if (!para.length) return;
+      const p = el('p');
+      para.forEach(function (line, i) {
+        if (i) p.appendChild(el('br'));
+        appendInline(p, line);
+      });
+      frag.appendChild(p);
+      para = [];
+    }
+    function flushList() {
+      if (list) frag.appendChild(list);
+      list = null;
+      listTag = '';
+    }
+
+    lines.forEach(function (rawLine) {
+      const line = rawLine.trim();
+      if (!line) {
+        flushPara();
+        flushList();
+        return;
+      }
+      const bullet = /^[-*•]\s+(.*)$/.exec(line);
+      const numbered = bullet ? null : /^\d{1,3}[.)]\s+(.*)$/.exec(line);
+      if (bullet || numbered) {
+        flushPara();
+        const tag = bullet ? 'ul' : 'ol';
+        if (!list || listTag !== tag) {
+          flushList();
+          list = el(tag);
+          listTag = tag;
+        }
+        const item = el('li');
+        appendInline(item, (bullet || numbered)[1]);
+        list.appendChild(item);
+        return;
+      }
+      flushList();
+      const heading = /^#{1,6}\s+(.*)$/.exec(line);
+      if (heading) {
+        flushPara();
+        const h = el('p', { class: 'md-heading' });
+        appendInline(h, heading[1]);
+        frag.appendChild(h);
+        return;
+      }
+      para.push(line);
+    });
+    flushPara();
+    flushList();
+    return frag;
+  }
+
+  /* --------------------------------------------------------------- evidence */
+
+  function classifyDataset(dataset) {
+    const ds = str(dataset);
+    if (ds === 'public_filings') return { kind: 'public', label: 'Public filing', detail: '', iconName: 'doc' };
+    const brain = /^([a-z0-9]+)_brain$/i.exec(ds);
+    if (brain) return { kind: 'firm', label: 'Firm memory', detail: titleCase(brain[1]), iconName: 'firm' };
+    const priv = /^([\w.-]+)_private$/i.exec(ds);
+    if (priv) {
+      const mine = priv[1].toLowerCase() === state.user.id.toLowerCase();
+      return { kind: 'private', label: mine ? 'Your memory' : 'Private memory', detail: '', iconName: 'lock' };
+    }
+    return { kind: 'other', label: 'Memory', detail: ds, iconName: 'doc' };
+  }
+
+  function datasetLabel(info) {
+    return info.label + (info.detail ? ' · ' + info.detail : '');
+  }
+
+  function buildEvidenceCard(card) {
+    const c = card && typeof card === 'object' ? card : {};
+    const info = classifyDataset(c.dataset);
+    const top = el('div', { class: 'ev-top' }, el('span', { class: 'ev-label', text: datasetLabel(info) }));
+    if (str(c.record_id)) top.appendChild(el('span', { class: 'ev-id', text: c.record_id }));
+    return el(
+      'div',
+      { class: 'ev ev-' + info.kind, title: str(c.dataset) },
+      el('span', { class: 'ev-tile' }, icon(info.iconName)),
+      el('div', { class: 'ev-body' },
+        top,
+        el('div', { class: 'ev-source', text: str(c.source) || 'Unknown source' }),
+        el('div', { class: 'ev-snippet', text: str(c.snippet) }))
+    );
+  }
+
+  function renderEvidence(evidence) {
+    const list = $.evidenceList;
+    list.replaceChildren();
+    state.evidenceOffline = !!evidence && evidence.memory_state === 'offline';
+    renderMemoryPills();
+
+    if (!evidence) {
+      list.appendChild(el('p', { class: 'note', text: 'Evidence for the latest answer appears here.' }));
+      $.evidenceCount.hidden = true;
+      return;
+    }
+    const cards = Array.isArray(evidence.cards) ? evidence.cards : [];
+    if (evidence.memory_state === 'offline') {
+      list.appendChild(el('p', { class: 'note note-warn', text: 'Memory is offline — answered without recalled memories.' }));
+    } else if (evidence.memory_state === 'empty') {
+      list.appendChild(el('p', { class: 'note note-empty', text: 'No memories yet' }));
+    } else if (!cards.length) {
+      list.appendChild(el('p', { class: 'note', text: 'No evidence was returned for this answer.' }));
+    }
+    cards.forEach(function (card) {
+      list.appendChild(buildEvidenceCard(card));
+    });
+    $.evidenceCount.textContent = String(cards.length);
+    $.evidenceCount.hidden = !cards.length;
+    list.scrollTop = 0;
+  }
+
+  /* ------------------------------------------------------------------ capex */
+
+  function placeDonutLabel(node, midPct, pct) {
+    const angle = (midPct / 100) * 2 * Math.PI;
+    node.setAttribute('x', (DONUT_CENTER + DONUT_R * Math.sin(angle)).toFixed(1));
+    node.setAttribute('y', (DONUT_CENTER - DONUT_R * Math.cos(angle) + 5).toFixed(1));
+    node.textContent = Math.round(pct) + '%';
+    node.classList.toggle('is-hidden', pct < 7);
+  }
+
+  function drawDonut(corePct, pilotPct) {
+    const coreLen = (DONUT_LEN * corePct) / 100;
+    const pilotLen = (DONUT_LEN * pilotPct) / 100;
+    $.donutCore.setAttribute('stroke-dasharray', coreLen.toFixed(2) + ' ' + (DONUT_LEN - coreLen).toFixed(2));
+    $.donutPilot.setAttribute('stroke-dasharray', pilotLen.toFixed(2) + ' ' + (DONUT_LEN - pilotLen).toFixed(2));
+    $.donutPilot.setAttribute('stroke-dashoffset', (-coreLen).toFixed(2));
+    placeDonutLabel($.donutCorePct, corePct / 2, corePct);
+    placeDonutLabel($.donutPilotPct, corePct + pilotPct / 2, pilotPct);
+    $.donutTitle.textContent =
+      'Capex split: Core ' + Math.round(corePct) + '%, Pilot ' + Math.round(pilotPct) + '%';
+  }
+
+  function renderCapex() {
+    const capex = state.capex;
+    if (!capex) {
+      $.capexCard.dataset.state = 'idle';
+      drawDonut(75, 25);
+      $.capexOld.hidden = true;
+      $.capexArrow.hidden = true;
+      $.capexTotal.textContent = '—';
+      $.capexCaption.textContent = 'Ask about capex to populate';
+      $.capexCoreLabel.textContent = 'Core —';
+      $.capexPilotLabel.textContent = 'Pilot —';
+      return;
+    }
+    const corePct = (capex.core / (capex.core + capex.pilot)) * 100;
+    drawDonut(corePct, 100 - corePct);
+
+    const proposed = state.ticket ? num(state.ticket.proposed_total_m) : null;
+    const reconciled = proposed !== null && capex.total < proposed;
+    $.capexCard.dataset.state = reconciled ? 'reconciled' : 'answer';
+    $.capexOld.hidden = !reconciled;
+    $.capexArrow.hidden = !reconciled;
+    if (reconciled) $.capexOld.textContent = money(proposed);
+    $.capexTotal.textContent = money(capex.total);
+    $.capexCaption.textContent = reconciled ? 'Pilot counted once — reconciled' : 'Total from the latest answer';
+    $.capexCoreLabel.textContent = 'Core ' + money(capex.core);
+    $.capexPilotLabel.textContent = 'Pilot ' + money(capex.pilot);
+  }
+
+  function setCapex(raw) {
+    if (!raw || typeof raw !== 'object') return;
+    const core = num(raw.core_m);
+    const pilot = num(raw.pilot_m);
+    if (core === null || pilot === null || core < 0 || pilot < 0 || core + pilot <= 0) return;
+    const total = num(raw.total_m);
+    state.capex = { core: core, pilot: pilot, total: total === null ? core + pilot : total };
+    renderCapex();
+  }
+
+  /* ------------------------------------------------------------------- chat */
+
+  function buildWelcome() {
+    return el(
+      'div',
+      { class: 'welcome' },
+      el('span', { class: 'tile tile-blue tile-lg' }, icon('spark', 'icon-fill')),
+      el('h2', { text: 'Ask the Research Agent' }),
+      el('p', {
+        text:
+          'Answers draw on public filings plus the memory ' + state.user.org +
+          ' analysts have shared. Other firms never see it.'
+      })
+    );
+  }
+
+  function scrollToBottom(force) {
+    const box = $.messages;
+    if (force || box.scrollHeight - box.scrollTop - box.clientHeight < 140) box.scrollTop = box.scrollHeight;
+  }
+
+  function syncComposer() {
+    const value = $.chatInput.value;
+    $.chatInput.rows = Math.min(5, Math.max(1, value.split('\n').length));
+    $.sendBtn.disabled = !state.streaming && !value.trim();
+    $.sendBtn.dataset.mode = state.streaming ? 'stop' : 'send';
+    $.sendBtn.setAttribute('aria-label', state.streaming ? 'Stop generating' : 'Send');
+    $.chips.querySelectorAll('.chip').forEach(function (chip) {
+      chip.disabled = state.streaming;
+    });
+  }
+
+  function appendUserMessage(text) {
+    const user = state.user;
+    $.messages.appendChild(
+      el('div', { class: 'msg msg-user' },
+        el('div', { class: 'msg-meta' }, el('span', { text: user.name.split(/\s+/)[0] }), avatarNode(user, 'avatar-sm')),
+        el('div', { class: 'bubble', text: text }))
+    );
+    scrollToBottom(true);
+  }
+
+  function fillFoot(foot, evidence, timing, note) {
+    foot.replaceChildren();
+    const parts = [];
+    if (timing && typeof timing === 'object') {
+      const recall = num(timing.recall_s);
+      const answer = num(timing.answer_s);
+      if (recall !== null) parts.push('Recall ' + recall.toFixed(2) + 's');
+      if (answer !== null) parts.push('Answer ' + answer.toFixed(2) + 's');
+    }
+    if (note) parts.push(note);
+    if (parts.length) foot.appendChild(el('span', { class: 'timing', text: parts.join(' · ') }));
+
+    const seen = [];
+    const cards = evidence && Array.isArray(evidence.cards) ? evidence.cards : [];
+    cards.forEach(function (card) {
+      const info = classifyDataset(card && card.dataset);
+      const label = datasetLabel(info);
+      if (seen.indexOf(label) !== -1) return;
+      seen.push(label);
+      foot.appendChild(el('span', { class: 'src-chip src-' + info.kind, text: label }));
+    });
+  }
+
+  function appendAgentMessage() {
+    const typing = el('div', { class: 'typing', role: 'status', 'aria-label': 'Research Agent is thinking' },
+      el('span'), el('span'), el('span'));
+    const body = el('div', { class: 'md' });
+    const foot = el('div', { class: 'msg-foot' });
+    const main = el('div', { class: 'msg-main' }, el('div', { class: 'msg-name', text: 'Research Agent' }), typing, body, foot);
+    $.messages.appendChild(
+      el('div', { class: 'msg msg-agent' }, el('span', { class: 'tile tile-blue' }, icon('spark', 'icon-fill')), main)
+    );
+    scrollToBottom(true);
+
+    let latest = '';
+    let queued = false;
+    let evidence = null;
+
+    function paint() {
+      queued = false;
+      body.replaceChildren(renderMarkdown(latest));
+      scrollToBottom(false);
+    }
+    function settle(text, timing, note) {
+      latest = text;
+      typing.hidden = true;
+      body.classList.remove('streaming');
+      if (text) paint();
+      else body.replaceChildren(el('p', { class: 'md-empty', text: 'No answer was returned.' }));
+      fillFoot(foot, evidence, timing, note);
+      scrollToBottom(false);
+    }
+
+    return {
+      setEvidence: function (value) { evidence = value; },
+      update: function (text) {
+        latest = text;
+        typing.hidden = true;
+        body.classList.add('streaming');
+        if (!queued) {
+          queued = true;
+          window.requestAnimationFrame(paint);
+        }
+      },
+      finish: function (text, timing) { settle(text, timing, ''); },
+      stop: function (text) { settle(text, null, 'Stopped'); },
+      fail: function (message) {
+        typing.hidden = true;
+        body.classList.remove('streaming');
+        main.appendChild(el('div', { class: 'msg-error', role: 'alert', text: message }));
+        scrollToBottom(false);
+      }
+    };
+  }
+
+  /** Parse one SSE block ("event: x\ndata: {...}"). Returns true when the reader should stop. */
+  function dispatchBlock(block, onEvent) {
+    let event = 'message';
+    const dataLines = [];
+    block.split('\n').forEach(function (line) {
+      if (!line || line.charAt(0) === ':') return;
+      const colon = line.indexOf(':');
+      const field = colon === -1 ? line : line.slice(0, colon);
+      let value = colon === -1 ? '' : line.slice(colon + 1);
+      if (value.charAt(0) === ' ') value = value.slice(1);
+      if (field === 'event') event = value;
+      else if (field === 'data') dataLines.push(value);
+    });
+    if (!dataLines.length) return false;
+    const raw = dataLines.join('\n');
+    let data;
+    try {
+      data = JSON.parse(raw);
+    } catch (_) {
+      if (event !== 'error') return false;
+      data = { message: raw };
+    }
+    return onEvent(event, data) === true;
+  }
+
+  /** Read a text/event-stream body with fetch + ReadableStream (EventSource cannot POST). */
+  async function readSse(body, onEvent) {
+    const reader = body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buffer = '';
+    let carry = '';
+    let stop = false;
+
+    function drain(flush) {
+      let idx;
+      while (!stop && (idx = buffer.indexOf('\n\n')) !== -1) {
+        const block = buffer.slice(0, idx);
+        buffer = buffer.slice(idx + 2);
+        if (dispatchBlock(block, onEvent)) stop = true;
+      }
+      if (!stop && flush && buffer.trim()) {
+        const rest = buffer;
+        buffer = '';
+        if (dispatchBlock(rest, onEvent)) stop = true;
+      }
+    }
+
+    try {
+      while (!stop) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        let text = carry + decoder.decode(chunk.value, { stream: true });
+        carry = '';
+        // A CRLF may be split across chunks: hold a trailing CR until the next chunk arrives.
+        if (text.charAt(text.length - 1) === '\r') {
+          carry = '\r';
+          text = text.slice(0, -1);
+        }
+        buffer += text.replace(/\r\n?/g, '\n');
+        drain(false);
+      }
+      if (!stop) {
+        buffer += (carry + decoder.decode()).replace(/\r\n?/g, '\n');
+        drain(true);
+      }
+    } finally {
+      if (stop) {
+        try {
+          await reader.cancel();
+        } catch (_) {
+          /* stream already closed */
+        }
+      }
+      try {
+        reader.releaseLock();
+      } catch (_) {
+        /* lock already released */
+      }
+    }
+  }
+
+  function stopStreaming() {
+    if (state.abort) state.abort.abort();
+  }
+
+  async function sendMessage(text) {
+    const message = str(text).trim();
+    if (!message || state.streaming) return;
+
+    const runId = ++state.runId;
+    const controller = new AbortController();
+    state.abort = controller;
+    state.streaming = true;
+    syncComposer();
+
+    const welcome = $.messages.querySelector('.welcome');
+    if (welcome) welcome.remove();
+    appendUserMessage(message);
+    const view = appendAgentMessage();
+
+    let answer = '';
+    let settled = false;
+    function live() {
+      return runId === state.runId;
+    }
+
+    try {
+      const payload = { message: message, session_id: state.sessionId };
+      if (state.model) payload.model = state.model;
+      const res = await apiFetch('/api/chat', {
+        method: 'POST',
+        headers: { Accept: 'text/event-stream' },
+        body: JSON.stringify(payload),
+        signal: controller.signal
+      });
+      if (!res.ok) throw await errorFromResponse(res);
+      if (!res.body) throw new Error('This browser does not support streaming responses.');
+
+      await readSse(res.body, function (event, data) {
+        if (!live()) return true;
+        if (!data || typeof data !== 'object') return false;
+        if (event === 'evidence') {
+          view.setEvidence(data);
+          renderEvidence(data);
+        } else if (event === 'token') {
+          if (typeof data.t === 'string' && data.t) {
+            answer += data.t;
+            view.update(answer);
+          }
+        } else if (event === 'done') {
+          if (typeof data.answer === 'string' && data.answer) answer = data.answer;
+          settled = true;
+          view.finish(answer, data.timing);
+          if (data.capex) setCapex(data.capex);
+          return true;
+        } else if (event === 'error') {
+          settled = true;
+          view.fail(str(data.message) || 'The agent could not answer.');
+          return true;
+        }
+        return false;
+      });
+      if (live() && !settled) view.finish(answer, null);
+    } catch (err) {
+      if (live() && !settled) {
+        if (err && err.name === 'AbortError') view.stop(answer);
+        else view.fail(errorText(err));
+      }
+    } finally {
+      if (live()) {
+        state.streaming = false;
+        state.abort = null;
+        syncComposer();
+        $.chatInput.focus();
+      }
+    }
+  }
+
+  /** "Fresh session": clear the chat, mint a new session_id, keep the persona. */
+  function resetConversation() {
+    if (state.abort) state.abort.abort();
+    state.abort = null;
+    state.streaming = false;
+    state.runId += 1;
+    state.sessionId = newSessionId();
+    state.capex = null;
+    $.sessionLabel.textContent = 'Session ' + state.sessionId.slice(0, 8);
+    $.messages.replaceChildren(buildWelcome());
+    renderEvidence(null);
+    renderCapex();
+    $.chatInput.value = '';
+    syncComposer();
+    $.chatInput.focus();
+  }
+
+  /* --------------------------------------------------- ticket + corrections */
+
+  function parseTotal(text) {
+    const match = /\$\s?(\d{1,6}(?:\.\d{1,2})?)\s?M\b/i.exec(str(text));
+    return match ? Number(match[1]) : null;
+  }
+
+  function normalizeStatus(value) {
+    return value === 'indexing' || value === 'remembered' || value === 'failed' ? value : '';
+  }
+
+  function renderCorrectionState() {
+    const c = state.correction;
+    const allowed = canApprove(state.user);
+    const offline = isMemoryOffline();
+    const ticketErr = allowed && !state.ticket ? state.ticketError : '';
+    // Only rebuild when something changed, so the spinner animation is not restarted by each poll.
+    const key = [allowed, offline, c.status, c.busy, c.error, c.visibleTo, ticketErr].join('\u0001');
+    if (key === memoryRowKey) return;
+    memoryRowKey = key;
+
+    const row = $.ticketMemory;
+    row.replaceChildren();
+    if (offline) row.appendChild(pill('pill-offline', 'Memory offline', 'dot'));
+    if (!allowed) return;
+
+    const audience = c.visibleTo || TICKET_ORG + ' analysts';
+    if (c.status === 'indexing') {
+      row.appendChild(pill('pill-indexing', 'Indexing', 'spinner'));
+      row.appendChild(el('span', { text: 'Writing the correction to firm memory…' }));
+    } else if (c.status === 'remembered') {
+      row.appendChild(pill('pill-ok', 'Remembered', 'check'));
+      row.appendChild(el('span', { text: 'Shared with ' + audience + '.' }));
+    } else if (c.status === 'failed') {
+      const retry = el('button', { type: 'button', class: 'btn btn-ghost btn-sm', text: 'Retry' });
+      retry.disabled = c.busy;
+      retry.addEventListener('click', retryCorrection);
+      row.appendChild(pill('pill-failed', 'Failed', 'alert'));
+      row.appendChild(retry);
+    }
+    if (c.error && (c.status === 'idle' || c.status === 'failed')) {
+      row.appendChild(el('span', { class: 'ticket-error', role: 'alert', text: c.error }));
+    }
+    if (ticketErr) row.appendChild(el('span', { class: 'ticket-error', text: ticketErr }));
+  }
+
+  function renderTicket() {
+    const allowed = canApprove(state.user);
+    const ticket = state.ticket;
+    const c = state.correction;
+    $.ticketCard.dataset.locked = allowed ? 'false' : 'true';
+    $.ticketLocked.hidden = allowed;
+    $.ticketTotals.hidden = !allowed;
+
+    if (!allowed) {
+      // Rival-firm personas get a locked panel: no totals, no correction text, nothing to approve.
+      $.ticketCard.dataset.status = 'locked';
+      $.ticketTitle.textContent = 'Capex reconciliation';
+      $.ticketStatus.className = 'pill pill-offline';
+      $.ticketStatusText.textContent = TICKET_ORG + ' only';
+      $.ticketNotes.hidden = true;
+      $.correctionText.value = '';
+      $.correctionText.placeholder = 'Restricted to ' + TICKET_ORG + ' analysts';
+      $.correctionText.disabled = true;
+      $.approveBtn.disabled = true;
+      $.approveLabel.textContent = 'Approve & share';
+      $.visibilityText.textContent = TICKET_ORG + ' only';
+      renderCorrectionState();
+      return;
+    }
+
+    const approved = (!!ticket && ticket.status === 'approved') || c.status === 'remembered';
+    const busy = c.busy || c.status === 'indexing';
+    const settled = c.status === 'remembered' || (approved && c.status === 'idle');
+    $.ticketCard.dataset.status = approved ? 'approved' : 'open';
+    $.ticketTitle.textContent = ticket
+      ? str(ticket.title) || 'Untitled ticket'
+      : state.ticketError ? 'Ticket unavailable' : 'Loading ticket…';
+    $.ticketStatus.className = 'pill ' + (approved ? 'pill-ok' : 'pill-review');
+    $.ticketStatusText.textContent = approved ? 'Approved' : 'Open';
+
+    const proposed = ticket ? num(ticket.proposed_total_m) : null;
+    const fromTicket = ticket ? num(ticket.corrected_total_m) : null;
+    const corrected = fromTicket !== null ? fromTicket : parseTotal(state.draft);
+    $.ticketProposed.textContent = proposed !== null ? money(proposed) : '—';
+    $.ticketCorrected.textContent = corrected !== null ? money(corrected) : '—';
+    $.ticketCorrectedLabel.textContent = approved ? 'Corrected' : 'Corrected (pending)';
+    const notes = ticket ? str(ticket.notes) : '';
+    $.ticketNotes.textContent = notes;
+    $.ticketNotes.hidden = !notes;
+
+    $.correctionText.placeholder = 'Describe the correction…';
+    if ($.correctionText.value !== state.draft) $.correctionText.value = state.draft;
+    $.correctionText.disabled = busy || settled || c.status === 'failed';
+    $.approveBtn.disabled = busy || settled || c.status === 'failed' || !state.draft.trim();
+    $.approveLabel.textContent = busy ? 'Indexing…' : settled ? 'Approved & shared' : 'Approve & share';
+    $.visibilityText.textContent = 'Visible only to ' + (c.visibleTo || TICKET_ORG + ' analysts');
+    renderCorrectionState();
+  }
+
+  async function loadTicket() {
+    const forUser = state.user.id;
+    if (!canApprove(state.user)) {
+      state.ticket = null;
+      state.ticketError = '';
+      renderTicket();
+      renderCapex();
+      return;
+    }
+    try {
+      const ticket = await apiJson('/api/tickets/' + encodeURIComponent(TICKET_ID));
+      if (forUser !== state.user.id) return;
+      state.ticket = ticket && typeof ticket === 'object' ? ticket : null;
+      state.ticketError = state.ticket ? '' : 'The ticket could not be loaded.';
+    } catch (err) {
+      if (forUser !== state.user.id) return;
+      state.ticket = null;
+      state.ticketError = errorText(err);
+    }
+    renderTicket();
+    renderCapex();
+  }
+
+  function stopPolling() {
+    if (pollTimer !== null) {
+      window.clearInterval(pollTimer);
+      pollTimer = null;
+    }
+  }
+
+  function startPolling() {
+    stopPolling();
+    pollErrors = 0;
+    pollTimer = window.setInterval(pollCorrection, POLL_MS);
+  }
+
+  function forgetCorrection() {
+    stopPolling();
+    storageSet(KEY_RECORD, '');
+    state.correction = { recordId: '', status: 'idle', error: '', visibleTo: '', busy: false };
+  }
+
+  async function pollCorrection() {
+    const c = state.correction;
+    if (!c.recordId || c.status !== 'indexing') {
+      stopPolling();
+      return;
+    }
+    // Poll only as an analyst of the owning firm, and never overlap requests.
+    if (pollInFlight || c.busy || !canApprove(state.user)) return;
+    pollInFlight = true;
+    const recordId = c.recordId;
+    try {
+      const res = await apiJson('/api/corrections/' + encodeURIComponent(recordId));
+      pollErrors = 0;
+      const status = normalizeStatus(res && res.status);
+      if (state.correction !== c || c.recordId !== recordId || c.status !== 'indexing') return;
+      if (status === 'remembered' || status === 'failed') {
+        stopPolling();
+        c.status = status;
+        c.error = status === 'failed' ? str(res.error) || 'Indexing failed.' : '';
+        renderTicket();
+        if (status === 'remembered') loadTicket();
+      }
+    } catch (err) {
+      if (state.correction !== c) return;
+      pollErrors += 1;
+      if (err && err.status === 404) {
+        forgetCorrection();
+        renderTicket();
+      } else if (pollErrors >= MAX_POLL_ERRORS) {
+        stopPolling();
+        c.status = 'failed';
+        c.error = errorText(err);
+        renderTicket();
+      }
+    } finally {
+      pollInFlight = false;
+    }
+  }
+
+  async function approveCorrection() {
+    const c = state.correction;
+    if (!canApprove(state.user) || c.busy || c.status === 'indexing' || c.status === 'remembered') return;
+    const text = $.correctionText.value.trim();
+    if (!text) {
+      c.error = 'Enter the correction before approving.';
+      renderTicket();
+      return;
+    }
+    // Flip to "indexing" synchronously so the button is disabled before the request leaves (no double submit).
+    c.busy = true;
+    c.status = 'indexing';
+    c.error = '';
+    renderTicket();
+    try {
+      const res = await apiJson('/api/corrections', {
+        method: 'POST',
+        body: JSON.stringify({ ticket_id: TICKET_ID, text: text, share: 'org' })
+      });
+      const recordId = str(res && res.record_id);
+      if (!recordId) throw new Error('The server did not return a record id.');
+      c.recordId = recordId;
+      c.visibleTo = str(res.visible_to) || c.visibleTo;
+      c.status = normalizeStatus(res.status) || 'indexing';
+      c.error = c.status === 'failed' ? str(res.error) || 'Indexing failed.' : '';
+      c.busy = false;
+      storageSet(KEY_RECORD, recordId);
+      renderTicket();
+      if (c.status === 'indexing') startPolling();
+      loadTicket();
+    } catch (err) {
+      c.busy = false;
+      c.status = 'idle';
+      c.error = errorText(err);
+      renderTicket();
+    }
+  }
+
+  async function retryCorrection() {
+    const c = state.correction;
+    if (!canApprove(state.user) || c.busy || c.status !== 'failed' || !c.recordId) return;
+    c.busy = true;
+    c.status = 'indexing';
+    c.error = '';
+    renderTicket();
+    try {
+      const res = await apiJson('/api/corrections/' + encodeURIComponent(c.recordId) + '/retry', { method: 'POST' });
+      c.status = normalizeStatus(res && res.status) || 'indexing';
+      c.visibleTo = str(res && res.visible_to) || c.visibleTo;
+      c.error = c.status === 'failed' ? str(res && res.error) || 'Indexing failed.' : '';
+      c.busy = false;
+      renderTicket();
+      if (c.status === 'indexing') startPolling();
+      else if (c.status === 'remembered') loadTicket();
+    } catch (err) {
+      c.busy = false;
+      c.status = 'failed';
+      c.error = errorText(err);
+      renderTicket();
+    }
+  }
+
+  /** Resume polling after a persona switch, or restore a known record after a reload. */
+  async function syncCorrection() {
+    const c = state.correction;
+    if (!canApprove(state.user)) return;
+    if (c.recordId) {
+      if (c.status === 'indexing' && pollTimer === null && !c.busy) startPolling();
+      return;
+    }
+    const stored = storageGet(KEY_RECORD);
+    if (!stored || c.busy || c.status !== 'idle') return;
+    try {
+      const res = await apiJson('/api/corrections/' + encodeURIComponent(stored));
+      const status = normalizeStatus(res && res.status);
+      if (state.correction !== c || c.recordId || c.status !== 'idle' || !status) return;
+      c.recordId = stored;
+      c.status = status;
+      c.error = status === 'failed' ? str(res.error) || 'Indexing failed.' : '';
+      renderTicket();
+      if (status === 'indexing') startPolling();
+    } catch (err) {
+      if (err && (err.status === 404 || err.status === 403)) storageSet(KEY_RECORD, '');
+    }
+  }
+
+  /* ------------------------------------------------------------------- init */
+
+  function cacheDom() {
+    [
+      'personaBtn', 'personaMenu', 'personaAvatar', 'personaName', 'personaOrg', 'modelSelect', 'freshBtn',
+      'mockBadge', 'memoryPill', 'memoryPillText', 'tenantText', 'sessionLabel', 'messages', 'chips',
+      'composer', 'chatInput', 'sendBtn', 'capexCard', 'capexOld', 'capexArrow', 'capexTotal', 'capexCaption',
+      'capexCoreLabel', 'capexPilotLabel', 'donutTitle', 'donutCore', 'donutPilot', 'donutCorePct',
+      'donutPilotPct', 'evidenceOffline', 'evidenceCount', 'evidenceList', 'ticketCard', 'ticketTitle',
+      'ticketStatus', 'ticketStatusText', 'ticketLocked', 'ticketTotals', 'ticketProposed', 'ticketCorrected',
+      'ticketCorrectedLabel', 'ticketNotes', 'correctionText', 'approveBtn', 'approveLabel', 'visibilityText',
+      'ticketMemory'
+    ].forEach(function (id) {
+      $[id] = document.getElementById(id);
+    });
+  }
+
+  function bindEvents() {
+    $.personaBtn.addEventListener('click', function () {
+      if ($.personaMenu.hidden) openPersonaMenu();
+      else closePersonaMenu();
+    });
+    $.personaMenu.addEventListener('click', function (event) {
+      const item = event.target.closest('[data-user]');
+      if (item) selectPersona(item.getAttribute('data-user'));
+    });
+    document.addEventListener('click', function (event) {
+      if (!$.personaMenu.hidden && !$.personaBtn.parentNode.contains(event.target)) closePersonaMenu();
+    });
+    document.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape' && !$.personaMenu.hidden) {
+        closePersonaMenu();
+        $.personaBtn.focus();
+      }
+    });
+
+    $.modelSelect.addEventListener('change', function () {
+      state.model = $.modelSelect.value;
+    });
+    $.freshBtn.addEventListener('click', resetConversation);
+
+    $.chips.addEventListener('click', function (event) {
+      const chip = event.target.closest('[data-prompt]');
+      if (chip && !chip.disabled) sendMessage(chip.getAttribute('data-prompt'));
+    });
+    $.composer.addEventListener('submit', function (event) {
+      event.preventDefault();
+      if (state.streaming) {
+        stopStreaming();
+        return;
+      }
+      const text = $.chatInput.value;
+      if (!text.trim()) return;
+      $.chatInput.value = '';
+      sendMessage(text);
+    });
+    $.chatInput.addEventListener('keydown', function (event) {
+      if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
+      event.preventDefault();
+      if (state.streaming || !$.chatInput.value.trim()) return;
+      const text = $.chatInput.value;
+      $.chatInput.value = '';
+      sendMessage(text);
+    });
+    $.chatInput.addEventListener('input', syncComposer);
+
+    $.correctionText.addEventListener('input', function () {
+      if (!canApprove(state.user)) return;
+      state.draft = $.correctionText.value;
+      if (state.correction.status === 'idle') state.correction.error = '';
+      renderTicket();
+    });
+    $.approveBtn.addEventListener('click', approveCorrection);
+  }
+
+  function init() {
+    cacheDom();
+    bindEvents();
+    $.mockBadge.hidden = !MOCK;
+
+    const wanted = str(query.get('user')) || storageGet(KEY_PERSONA);
+    const preset = state.users.find(function (u) { return u.id === wanted; });
+    if (preset) state.user = preset;
+
+    renderPersona();
+    renderPersonaMenu();
+    resetConversation();
+    renderTicket();
+
+    loadUsers(wanted).then(function () {
+      loadModels();
+      refreshHealth();
+      loadTicket();
+      syncCorrection();
+    });
+    window.setInterval(refreshHealth, HEALTH_MS);
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+})();

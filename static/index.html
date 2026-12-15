@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>DeskRelay — Company Brain</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Cpath d='M9 9l7 7-7 7M17 9l7 7-7 7' fill='none' stroke='white' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/mock.js" defer></script>
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 28 24" aria-hidden="true"><path d="M3 4l8 8-8 8"/><path d="M15 4l8 8-8 8"/></svg>
+      <span>DeskRelay</span>
+    </div>
+
+    <div class="persona" id="persona">
+      <button type="button" class="persona-btn" id="personaBtn" aria-haspopup="listbox" aria-expanded="false" aria-controls="personaMenu" title="Switch persona">
+        <span class="avatar" id="personaAvatar" data-tone="0">MC</span>
+        <span class="persona-text">
+          <span class="persona-name" id="personaName">Maya Chen</span>
+          <span class="persona-org" id="personaOrg">Northstar · Analyst</span>
+        </span>
+        <svg class="icon chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+      </button>
+      <ul class="persona-menu" id="personaMenu" role="listbox" aria-label="Switch persona" hidden></ul>
+    </div>
+
+    <label class="model-pick" title="Answer model">
+      <span class="model-label">Model</span>
+      <select id="modelSelect" aria-label="Model"><option value="">Loading…</option></select>
+    </label>
+
+    <button type="button" class="btn btn-ghost" id="freshBtn" title="Clear the chat and start a new session (keeps persona)">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>
+      <span>Fresh session</span>
+    </button>
+
+    <span class="topbar-spacer"></span>
+
+    <span class="badge-mock" id="mockBadge" hidden>MOCK MODE</span>
+    <span class="pill pill-muted" id="memoryPill" role="status"><span class="dot"></span><span id="memoryPillText">Checking memory…</span></span>
+    <span class="tenant-pill">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8.5-7 10-4-1.500-7-5.500-7-10V6z"/><path d="M9.500 12l2 2 3.500-4"/></svg>
+      <span id="tenantText">Tenant: Northstar – isolated from Meridian</span>
+    </span>
+  </header>
+
+  <main class="layout">
+    <section class="chat card" aria-label="Research chat">
+      <div class="chat-head">
+        <div class="chat-agent">
+          <span class="tile tile-blue"><svg class="icon icon-fill" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l2.100 6.300L20.500 11.500l-6.400 2.200L12 20l-2.100-6.300L3.500 11.500l6.400-2.200z"/></svg></span>
+          <div>
+            <div class="chat-agent-name">Research Agent</div>
+            <div class="chat-agent-sub" id="sessionLabel">Session —</div>
+          </div>
+        </div>
+        <div class="chat-company"><span>Voltara Motors</span><span class="ticker">VLTA</span></div>
+      </div>
+
+      <div class="messages" id="messages" aria-live="polite"></div>
+
+      <div class="chips" id="chips">
+        <button type="button" class="chip" data-prompt="What is Voltara's total capex, including the pilot?">
+          <svg class="icon icon-fill" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l2.100 6.300L20.500 11.500l-6.400 2.200L12 20l-2.100-6.300L3.500 11.500l6.400-2.200z"/></svg>
+          <span>What is Voltara's total capex, including the pilot?</span>
+        </button>
+      </div>
+
+      <form class="composer" id="composer" autocomplete="off">
+        <textarea id="chatInput" rows="1" maxlength="4000" placeholder="Ask Research Agent…" aria-label="Message"></textarea>
+        <button type="submit" class="send" id="sendBtn" data-mode="send" aria-label="Send" disabled>
+          <svg class="icon icon-send" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5"/><path d="M6 11l6-6 6 6"/></svg>
+          <svg class="icon icon-fill icon-stop" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h10v10H7z"/></svg>
+        </button>
+      </form>
+    </section>
+
+    <aside class="side" aria-label="Company Brain">
+      <h2 class="side-title">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="2.500"/><circle cx="5" cy="18" r="2.500"/><circle cx="19" cy="18" r="2.500"/><path d="M12 7.500v4M12 11.500l-5.200 4.600M12 11.500l5.200 4.600"/></svg>
+        <span>Company Brain</span>
+      </h2>
+
+      <section class="card capex" id="capexCard" data-state="idle" aria-label="Capex reconciliation">
+        <div class="capex-info">
+          <h3>Capex reconciliation</h3>
+          <div class="capex-totals">
+            <span class="capex-old" id="capexOld" hidden>$100M</span>
+            <span class="capex-arrow" id="capexArrow" hidden>→</span>
+            <span class="capex-total" id="capexTotal">—</span>
+          </div>
+          <div class="capex-caption" id="capexCaption">Ask about capex to populate</div>
+          <ul class="legend">
+            <li><span class="swatch swatch-core"></span><span id="capexCoreLabel">Core —</span></li>
+            <li><span class="swatch swatch-pilot"></span><span id="capexPilotLabel">Pilot —</span></li>
+          </ul>
+        </div>
+        <svg class="donut" viewBox="0 0 160 160" role="img" aria-labelledby="donutTitle">
+          <title id="donutTitle">Capex split: Core 75%, Pilot 25%</title>
+          <circle class="donut-track" cx="80" cy="80" r="56"/>
+          <circle class="donut-core" id="donutCore" cx="80" cy="80" r="56" stroke-dasharray="263.890 87.960" stroke-dashoffset="0" transform="rotate(-90 80 80)"/>
+          <circle class="donut-pilot" id="donutPilot" cx="80" cy="80" r="56" stroke-dasharray="87.960 263.890" stroke-dashoffset="-263.890" transform="rotate(-90 80 80)"/>
+          <text class="donut-center" x="80" y="85" text-anchor="middle">USD</text>
+          <text class="donut-pct donut-pct-core" id="donutCorePct" x="119.600" y="124.600" text-anchor="middle">75%</text>
+          <text class="donut-pct donut-pct-pilot" id="donutPilotPct" x="40.400" y="45.400" text-anchor="middle">25%</text>
+        </svg>
+      </section>
+
+      <section class="card evidence" aria-label="Evidence">
+        <div class="card-head">
+          <span class="tile tile-indigo"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z"/><path d="M8 9h8M8 12h8M8 15h5"/></svg></span>
+          <h3>Evidence</h3>
+          <span class="pill pill-offline" id="evidenceOffline" hidden><span class="dot"></span><span>Memory offline</span></span>
+          <span class="count" id="evidenceCount" hidden>0</span>
+        </div>
+        <div class="evidence-list" id="evidenceList"></div>
+      </section>
+
+      <section class="card ticket" id="ticketCard" data-locked="false" aria-label="Ticket R-17">
+        <div class="card-head">
+          <span class="tile tile-amber"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v3a2 2 0 0 0 0 4v3a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-3a2 2 0 0 0 0-4z"/><path d="M10 9.500h4M10 14.500h4"/></svg></span>
+          <h3><span class="ticket-id">R-17</span><span id="ticketTitle">Loading ticket…</span></h3>
+          <span class="pill pill-review" id="ticketStatus"><span class="dot"></span><span id="ticketStatusText">Open</span></span>
+        </div>
+
+        <div class="ticket-locked" id="ticketLocked" hidden>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 11h12a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1z"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
+          <div>
+            <strong>Northstar only</strong>
+            <p>R-17 lives in Northstar's workspace. Analysts at other firms can't view or approve it.</p>
+          </div>
+        </div>
+
+        <div class="ticket-totals" id="ticketTotals">
+          <div class="total-box total-proposed">
+            <span class="total-label">Proposed by model</span>
+            <span class="total-value" id="ticketProposed">—</span>
+          </div>
+          <span class="total-arrow" aria-hidden="true">→</span>
+          <div class="total-box total-corrected">
+            <span class="total-label" id="ticketCorrectedLabel">Corrected</span>
+            <span class="total-value" id="ticketCorrected">—</span>
+          </div>
+        </div>
+        <p class="ticket-notes" id="ticketNotes" hidden></p>
+
+        <label class="field-label" for="correctionText">Analyst correction</label>
+        <textarea id="correctionText" rows="3" maxlength="2000" spellcheck="false"></textarea>
+
+        <div class="ticket-actions">
+          <button type="button" class="btn btn-primary" id="approveBtn" disabled>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 11a3.500 3.500 0 1 0 0-7a3.500 3.500 0 0 0 0 7z"/><path d="M2.500 20a6.500 6.500 0 0 1 13 0"/><path d="M16 4.200a3.500 3.500 0 0 1 0 6.600"/><path d="M18 14.200a6.500 6.500 0 0 1 3.500 5.800"/></svg>
+            <span id="approveLabel">Approve &amp; share</span>
+          </button>
+          <span class="visibility">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 11h12a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1z"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
+            <span id="visibilityText">Visible only to Northstar analysts</span>
+          </span>
+        </div>
+
+        <div class="ticket-memory" id="ticketMemory" aria-live="polite"></div>
+      </section>
+    </aside>
+  </main>
+</body>
+</html>
