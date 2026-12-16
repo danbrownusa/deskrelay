@@ -1,0 +1,58 @@
+{
+  "cli_version": "0.14.1",
+  "checkpoint_id": "01M9Y611CM7P638AVVEEW1DG92",
+  "strategy": "manual-commit",
+  "branch": "fix/ticker-scope",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "SECURITY.md",
+    "deskrelay/answer.py",
+    "deskrelay/app.py",
+    "deskrelay/followups.py",
+    "deskrelay/live.py",
+    "deskrelay/security.py",
+    "docs/live_data.md",
+    "static/picker.js",
+    "tests/test_api.py",
+    "tests/test_live.py",
+    "tests/test_security.py"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 128,
+    "cache_creation_tokens": 480395,
+    "cache_read_tokens": 21245525,
+    "output_tokens": 210431,
+    "api_call_count": 64,
+    "subagent_tokens": {
+      "input_tokens": 36,
+      "cache_creation_tokens": 532645,
+      "cache_read_tokens": 2583533,
+      "output_tokens": 58258,
+      "api_call_count": 18
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 4,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 2,
+      "key_context": 0,
+      "provider_token": 4,
+      "shell_stdin": 0
+    }
+  }
+}

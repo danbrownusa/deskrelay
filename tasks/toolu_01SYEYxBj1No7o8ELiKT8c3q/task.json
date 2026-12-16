@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01SYEYxBj1No7o8ELiKT8c3q",
+  "agent_id": "a58c29e380e766894",
+  "subagent_type": "general-purpose",
+  "task_description": "Independent review of bugfix diff",
+  "token_usage": {
+    "input_tokens": 36,
+    "cache_creation_tokens": 532645,
+    "cache_read_tokens": 2583533,
+    "output_tokens": 58258,
+    "api_call_count": 18
+  },
+  "started_at": "2026-12-15T18:49:10.359035-06:00",
+  "completed_at": "2026-12-15T19:00:29.191943-06:00"
+}
