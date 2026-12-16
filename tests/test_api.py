@@ -452,7 +452,7 @@ class ApiTests(unittest.TestCase):
         styles = self.client.get("/static/app.css").text
         for rule in ("mark.corrected {", ".corrected-tip {", ".corrected-tip[hidden] { display: none; }"):
             self.assertIn(rule, styles)
-        self.assertIn('"/static/app.js?v=20261215c"', self.client.get("/").text)
+        self.assertIn('"/static/app.js?v=20261215d"', self.client.get("/").text)
 
     def test_static_front_end_is_served_when_the_directory_exists(self) -> None:
         with tempfile.TemporaryDirectory(prefix="deskrelay-static-") as folder:
@@ -477,7 +477,7 @@ class ApiTests(unittest.TestCase):
     def test_the_front_end_is_revalidated_on_every_load(self) -> None:
         # The app under test serves the repository's own static directory.
         for path in ("/", "/static/index.html", "/static/app.js", "/static/picker.js",
-                     "/static/app.css", "/static/app.js?v=20261215c"):
+                     "/static/app.css", "/static/app.js?v=20261215d"):
             for method in ("GET", "HEAD"):
                 response = self.client.request(method, path)
                 self.assertEqual((method, path, response.status_code), (method, path, 200))
