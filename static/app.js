@@ -656,6 +656,252 @@
     list.scrollTop = 0;
   }
 
+  /* ----------------------------------------------- corrected figures inline */
+
+  /*
+   * A figure in an answer that a recalled correction set is wrapped in
+   * <mark class="corrected">, with a tooltip (old figure struck out, new figure, who, when,
+   * ticket, reason) and a click / Enter that opens the correction's evidence. Everything is
+   * built with createElement and textContent: the answer and the correction are text, never
+   * markup. The corrections come from GET /api/corrections, which lists only what the
+   * current analyst may see, and only those recalled as evidence for the answer count.
+   */
+
+  let correctedSeq = 0;   // tooltip ids
+  let openTip = null;     // { wrap, mark, tip } of the tooltip now showing
+  let tipTimer = null;
+
+  // Digits with optional thousands separators, as a pattern: "1234567" -> "1,?234,?567".
+  function groupedDigits(digits) {
+    let out = '';
+    for (let i = 0; i < digits.length; i += 1) {
+      if (i && (digits.length - i) % 3 === 0) out += ',?';
+      out += digits.charAt(i);
+    }
+    return out;
+  }
+
+  /**
+   * The ways an answer writes one figure of $ millions: in millions with or without the
+   * unit, in whole dollars, and in billions rounded to one, two or three decimals (there
+   * the unit is required: a bare rounded number could be anything).
+   */
+  function figurePattern(millions) {
+    const whole = String(millions);
+    const forms = [
+      groupedDigits(whole + '000000'),
+      groupedDigits(whole) + '(?:\\.0+)?(?:[\\s-]?(?:million|mm|mn|m))?'
+    ];
+    const billions = [];
+    [1, 2, 3].forEach(function (places) {
+      const scale = Math.pow(10, places);
+      const rounded = Math.round(millions / Math.pow(10, 3 - places));
+      if (!rounded) return;
+      let frac = String(rounded % scale);
+      while (frac.length < places) frac = '0' + frac;
+      const int = groupedDigits(String(Math.floor(rounded / scale)));
+      [frac, frac.replace(/0+$/, '')].forEach(function (digits) {
+        const number = int + (digits ? '\\.' + digits : '');
+        if (billions.indexOf(number) === -1) billions.push(number);
+      });
+    });
+    billions.forEach(function (number) {
+      forms.push(number + '[\\s-]?(?:billion|bn|b)');
+    });
+    return new RegExp('\\$?(?:' + forms.join('|') + ')(?!\\w)(?![.,]\\d)', 'gi');
+  }
+
+  // False when the digits are the tail of a longer number or of an id ("1,234,567", "AB-1234").
+  function standsAlone(text, index) {
+    if (text.charAt(index) === '$') return true;
+    const before = text.charAt(index - 1);
+    const earlier = text.charAt(index - 2);
+    if (/\w/.test(before)) return false;
+    if ((before === '.' || before === ',') && /\d/.test(earlier)) return false;
+    return !(before === '-' && /\w/.test(earlier));
+  }
+
+  /**
+   * The corrections recalled for one answer, ready to match: each is a correction card in
+   * the answer's evidence that the server also lists among the caller's visible
+   * corrections, with the figure it set.
+   */
+  async function recalledCorrections(evidence) {
+    const cards = (evidence && Array.isArray(evidence.cards) ? evidence.cards : []).filter(function (card) {
+      return card && typeof card === 'object' && str(card.record_id);
+    });
+    if (!cards.length) return [];
+    let rows;
+    try {
+      rows = await apiJson('/api/corrections');
+    } catch (err) {
+      return [];  // the answer stands without its highlights
+    }
+    const found = [];
+    // Newest first (the list is oldest first): where two set the same figure, the latest shows.
+    (Array.isArray(rows) ? rows.slice().reverse() : []).forEach(function (row) {
+      if (!row || typeof row !== 'object') return;
+      const card = cards.find(function (c) { return c.record_id === row.record_id; });
+      const value = num(row.new_value_m);
+      if (!card || value === null || value <= 0 || value > 1e12 || Math.floor(value) !== value) return;
+      found.push({ id: row.record_id, row: row, card: card, pattern: figurePattern(value) });
+    });
+    return found;
+  }
+
+  function hideTip(entry) {
+    window.clearTimeout(tipTimer);
+    tipTimer = null;
+    if (!entry) return;
+    entry.tip.hidden = true;
+    if (openTip === entry) openTip = null;
+  }
+
+  function showTip(entry) {
+    window.clearTimeout(tipTimer);
+    tipTimer = null;
+    if (openTip && openTip !== entry) hideTip(openTip);
+    openTip = entry;
+    entry.tip.hidden = false;
+    entry.tip.scrollIntoView({ block: 'nearest' });
+  }
+
+  // A moment to move the pointer from the figure onto its tooltip, which keeps it open.
+  function hideTipSoon(entry) {
+    window.clearTimeout(tipTimer);
+    tipTimer = window.setTimeout(function () { hideTip(entry); }, 160);
+  }
+
+  function correctedWhen(iso) {
+    const when = new Date(str(iso));
+    if (!str(iso) || isNaN(when.getTime())) return null;
+    let label;
+    try {
+      label = when.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+    } catch (err) {
+      label = when.toLocaleString();
+    }
+    return el('time', { datetime: when.toISOString(), text: label });
+  }
+
+  function buildCorrectedTip(row, id) {
+    const values = el('span', { class: 'ct-values' });
+    const oldM = num(row.old_value_m);
+    if (oldM !== null) {
+      // Struck-out text is not announced as such: say "was … now …" to a screen reader.
+      values.appendChild(el('span', { class: 'ct-sr', text: 'Was ' }));
+      values.appendChild(el('s', { text: money(oldM) }));
+      values.appendChild(el('span', { 'aria-hidden': 'true', text: ' → ' }));
+      values.appendChild(el('span', { class: 'ct-sr', text: ', now ' }));
+    }
+    values.appendChild(el('strong', { text: money(row.new_value_m) }));
+
+    const meta = el('span', { class: 'ct-meta' });
+    function addMeta(node) {
+      if (meta.childNodes.length) meta.appendChild(document.createTextNode(' · '));
+      meta.appendChild(node);
+    }
+    const who = str(row.author) || str(row.created_by);
+    if (who) addMeta(el('span', { text: 'Corrected by ' + who }));
+    const when = correctedWhen(row.created_at);
+    if (when) addMeta(when);
+    if (str(row.ticket_id)) addMeta(el('span', { text: 'Ticket ' + row.ticket_id }));
+
+    const reason = str(row.reason) || str(row.text);
+    return el('span', { class: 'corrected-tip', role: 'tooltip', id: id, hidden: true },
+      el('span', { class: 'ct-head' }, 'Corrected figure', el('span', { class: 'ct-id', text: str(row.record_id) })),
+      values,
+      meta.childNodes.length ? meta : null,
+      reason ? el('span', { class: 'ct-reason', text: reason }) : null,
+      el('span', { class: 'ct-hint', text: 'Click or press Enter to open the evidence' }));
+  }
+
+  function buildCorrectedMark(figure, item) {
+    const id = 'correctedTip' + (correctedSeq += 1);
+    const mark = el('mark', {
+      class: 'corrected', tabindex: '0', role: 'button', 'aria-haspopup': 'dialog',
+      'aria-describedby': id, 'data-correction-id': item.id, text: figure
+    });
+    const tip = buildCorrectedTip(item.row, id);
+    const wrap = el('span', { class: 'corrected-wrap' }, mark, tip);
+    const entry = { wrap: wrap, mark: mark, tip: tip };
+    let shownAtPress = false;
+
+    function openIt() {
+      hideTip(entry);
+      openEvidence(item.card, mark);  // the dialog gives the focus back to the figure
+    }
+    wrap.addEventListener('pointerenter', function (event) {
+      if (event.pointerType !== 'touch') showTip(entry);
+    });
+    wrap.addEventListener('pointerleave', function (event) {
+      if (event.pointerType !== 'touch' && document.activeElement !== mark) hideTipSoon(entry);
+    });
+    mark.addEventListener('focus', function () { showTip(entry); });
+    mark.addEventListener('blur', function () {
+      if (!wrap.matches(':hover')) hideTip(entry);
+    });
+    // Touch has no hover: the first tap shows the tooltip, a tap on a shown one opens the evidence.
+    mark.addEventListener('pointerdown', function (event) {
+      shownAtPress = event.pointerType !== 'touch' || openTip === entry;
+    });
+    mark.addEventListener('click', function () {
+      if (shownAtPress) {
+        openIt();
+      } else {
+        shownAtPress = true;
+        showTip(entry);
+      }
+    });
+    mark.addEventListener('keydown', function (event) {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        openIt();
+      } else if (event.key === 'Escape' && openTip === entry) {
+        event.stopPropagation();
+        hideTip(entry);
+      }
+    });
+    return wrap;
+  }
+
+  /** Wrap each mention of a recalled correction's figure in the answer's text nodes. */
+  function markCorrected(body, corrections) {
+    const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    while (walker.nextNode()) {
+      const parent = walker.currentNode.parentElement;
+      if (parent && !parent.closest('.corrected-wrap')) nodes.push(walker.currentNode);
+    }
+    nodes.forEach(function (node) {
+      const text = node.nodeValue;
+      const hits = [];
+      corrections.forEach(function (item) {
+        let match;
+        item.pattern.lastIndex = 0;
+        while ((match = item.pattern.exec(text)) !== null) {
+          if (standsAlone(text, match.index)) {
+            hits.push({ start: match.index, end: match.index + match[0].length, item: item });
+          } else {
+            item.pattern.lastIndex = match.index + 1;
+          }
+        }
+      });
+      if (!hits.length) return;
+      hits.sort(function (a, b) { return a.start - b.start || b.end - a.end; });
+      const frag = document.createDocumentFragment();
+      let last = 0;
+      hits.forEach(function (hit) {
+        if (hit.start < last) return;  // inside an earlier hit
+        if (hit.start > last) frag.appendChild(document.createTextNode(text.slice(last, hit.start)));
+        frag.appendChild(buildCorrectedMark(text.slice(hit.start, hit.end), hit.item));
+        last = hit.end;
+      });
+      if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
+      node.parentNode.replaceChild(frag, node);
+    });
+  }
+
   /* ------------------------------------------------------------------ capex */
 
   function placeDonutLabel(node, midPct, pct) {
@@ -810,11 +1056,22 @@
     let latest = '';
     let queued = false;
     let evidence = null;
+    let marked = null;  // the recalled corrections whose figures are highlighted
 
     function paint() {
       queued = false;
+      if (openTip && body.contains(openTip.wrap)) hideTip(openTip);
       body.replaceChildren(renderMarkdown(latest));
+      if (marked) markCorrected(body, marked);  // a late repaint keeps the highlights
       scrollToBottom(false);
+    }
+    // Once the answer is whole: highlight the figures its recalled corrections set.
+    function annotate() {
+      recalledCorrections(evidence).then(function (found) {
+        if (!found.length || !body.isConnected) return;
+        marked = found;
+        markCorrected(body, marked);
+      });
     }
     function settle(text, timing, note) {
       latest = text;
@@ -849,7 +1106,10 @@
           window.requestAnimationFrame(paint);
         }
       },
-      finish: function (text, timing) { settle(text, timing, ''); },
+      finish: function (text, timing) {
+        settle(text, timing, '');
+        if (text) annotate();
+      },
       stop: function (text) { settle(text, null, 'Stopped'); },
       fail: function (message) {
         typing.hidden = true;
@@ -1400,6 +1660,10 @@
       renderTicket();
     });
     $.approveBtn.addEventListener('click', approveCorrection);
+    // A press anywhere else closes the corrected-figure tooltip (touch has no hover to leave).
+    document.addEventListener('pointerdown', function (event) {
+      if (openTip && !openTip.wrap.contains(event.target)) hideTip(openTip);
+    });
     bindEvidenceModal();
   }
 
