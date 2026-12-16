@@ -36,7 +36,7 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
-from datetime import date
+from datetime import date, datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, AsyncIterator, Collection, Literal
@@ -108,6 +108,10 @@ _METADATA_LINE = re.compile(r"^(?:- [A-Za-z ]+: |[A-Za-z_]+: )")
 _CAPEX_TOPIC = re.compile(r"\bcap(?:ital)?[\s-]*ex(?:penditures?)?\b", re.I)
 _REVIEW_CODE_IN_TEXT = re.compile(r"\b(?:review\s+)?code[:\s]+([A-Z0-9][A-Z0-9-]{2,23})\b")
 _CORRECTION_SOURCE = "correction-"
+# The figures a correction replaced and set, as its remembered document records them.
+# Line-anchored: the analyst's text is one line, so it cannot forge either line.
+_DOCUMENT_OLD_M = re.compile(r"^corrects: ticket \S+ proposed_total_m=(\d+)$", re.M)
+_DOCUMENT_NEW_M = re.compile(r"^corrected_total_m: (\d+)$", re.M)
 
 
 def _story() -> Any:
@@ -670,7 +674,23 @@ def _correction_view(user: User, correction: dict[str, Any], *, full: bool = Fal
             share=correction["share"], text=correction["text"],
             ticket_id=correction["ticket_id"], created_by=correction["user_id"],
             dataset=dataset_label(correction["dataset"]),
+            # For the inline "corrected figure" tooltip: who, when and why. The rows are
+            # already only the caller's visible corrections, so nothing here crosses firms.
+            author=(
+                USERS[correction["user_id"]].name
+                if correction["user_id"] in USERS else correction["user_id"]
+            ),
+            reason=correction["text"],
+            created_at=datetime.fromtimestamp(
+                correction["created_at"], tz=timezone.utc
+            ).isoformat(timespec="seconds"),
         )
+        # The old and new figures ($ millions) exactly as stored with the correction.
+        document = correction["document"] or ""
+        for key, pattern in (("old_value_m", _DOCUMENT_OLD_M), ("new_value_m", _DOCUMENT_NEW_M)):
+            found = pattern.search(document)
+            if found:
+                view[key] = int(found.group(1))
     return view
 
 
