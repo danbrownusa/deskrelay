@@ -408,7 +408,7 @@ class ApiTests(unittest.TestCase):
     def test_the_front_end_is_revalidated_on_every_load(self) -> None:
         # The app under test serves the repository's own static directory.
         for path in ("/", "/static/index.html", "/static/app.js", "/static/picker.js",
-                     "/static/app.css", "/static/app.js?v=20261215b"):
+                     "/static/app.css", "/static/app.js?v=20261215c"):
             for method in ("GET", "HEAD"):
                 response = self.client.request(method, path)
                 self.assertEqual((method, path, response.status_code), (method, path, 200))
