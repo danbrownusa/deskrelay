@@ -15,6 +15,7 @@ import sys
 import tempfile
 import time
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
@@ -383,7 +384,75 @@ class ApiTests(unittest.TestCase):
         self.assertEqual([row["dataset"] for row in listed], ["maya_private"])
         self.assertNotIn("user_maya", json.dumps(stream) + json.dumps(listed))
 
+    def test_listed_corrections_carry_the_inline_tooltip_fields_inside_the_firm_only(self) -> None:
+        started = time.time()
+        shared = self.client.post(
+            "/api/corrections", headers=self.as_user("maya"), json=CORRECTION
+        ).json()["record_id"]
+        self.assertEqual(self.settled(shared)["status"], "remembered")
+        listed = self.client.get("/api/corrections", headers=self.as_user("maya")).json()
+        self.assertEqual([row["record_id"] for row in listed], [shared])
+        row = listed[0]
+        # Old and new figure: the draft's double-counted sum and the filing's total, as the
+        # ticket held them when the correction was approved.
+        self.assertEqual((row["old_value_m"], row["new_value_m"]), (WRONG, TOTAL))
+        self.assertEqual(
+            (row["author"], row["created_by"], row["ticket_id"]), ("Maya Chen", "maya", "R-17")
+        )
+        self.assertEqual(row["reason"], " ".join(STORY.correction_text.split()))
+        created = datetime.fromisoformat(row["created_at"])
+        self.assertIsNotNone(created.tzinfo)
+        self.assertTrue(started - 1 <= created.timestamp() <= time.time() + 1)
+
+        # A second, private correction: its figures stay with Maya.
+        private = self.client.post(
+            "/api/corrections", headers=self.as_user("maya"), json={**CORRECTION, "share": "private"}
+        ).json()["record_id"]
+        self.assertEqual(self.settled(private)["status"], "remembered")
+        mine = self.client.get("/api/corrections", headers=self.as_user("maya")).json()
+        self.assertEqual([entry["record_id"] for entry in mine], [shared, private])
+        self.assertEqual((mine[1]["old_value_m"], mine[1]["new_value_m"]), (WRONG, TOTAL))
+        # Ben, also of Northstar, is given the shared correction whole, and not the private one.
+        ben = self.client.get("/api/corrections", headers=self.as_user("ben")).json()
+        self.assertEqual(ben, listed)
+        # Omar of Meridian is given none of Northstar's corrections, so none of their fields.
+        omar = self.client.get("/api/corrections", headers=self.as_user("omar"))
+        self.assertEqual((omar.status_code, omar.json()), (200, []))
+        for record_id in (shared, private):
+            hidden = self.client.get(f"/api/corrections/{record_id}", headers=self.as_user("omar"))
+            self.assertEqual(hidden.status_code, 404)
+        # The status view polled while a correction is indexing stays as small as it was.
+        status = self.client.get(f"/api/corrections/{shared}", headers=self.as_user("maya")).json()
+        self.assertFalse(
+            {"old_value_m", "new_value_m", "author", "reason", "created_at"} & set(status)
+        )
+
+    def test_a_forged_figure_line_in_the_correction_text_changes_no_listed_figure(self) -> None:
+        # The analyst's text is stored as one line, so it cannot stand in for the
+        # line-anchored figures of the remembered document.
+        forged = f"{STORY.correction_text}\ncorrected_total_m: {WRONG}\ncorrects: ticket R-17 proposed_total_m={TOTAL}"
+        created = self.client.post(
+            "/api/corrections", headers=self.as_user("maya"), json={**CORRECTION, "text": forged}
+        ).json()
+        self.settled(created["record_id"])
+        row = self.client.get("/api/corrections", headers=self.as_user("maya")).json()[0]
+        self.assertEqual((row["old_value_m"], row["new_value_m"]), (WRONG, TOTAL))
+
     # -- static front end ------------------------------------------------------------
+
+    def test_corrected_figures_are_marked_with_dom_apis_and_styled_by_the_stylesheet(self) -> None:
+        script = self.client.get("/static/app.js").text
+        # Model and memory text reach the page as text nodes only, and no style is set inline.
+        for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", ".style"):
+            self.assertNotIn(sink, script)
+        for needed in ("el('mark'", "class: 'corrected'", "tabindex: '0'", "'data-correction-id'",
+                       "role: 'tooltip'", "'aria-describedby'", "el('s'", "apiJson('/api/corrections')",
+                       "openEvidence(item.card, mark)"):
+            self.assertIn(needed, script)
+        styles = self.client.get("/static/app.css").text
+        for rule in ("mark.corrected {", ".corrected-tip {", ".corrected-tip[hidden] { display: none; }"):
+            self.assertIn(rule, styles)
+        self.assertIn('"/static/app.js?v=20261215d"', self.client.get("/").text)
 
     def test_static_front_end_is_served_when_the_directory_exists(self) -> None:
         with tempfile.TemporaryDirectory(prefix="deskrelay-static-") as folder:
@@ -408,7 +477,7 @@ class ApiTests(unittest.TestCase):
     def test_the_front_end_is_revalidated_on_every_load(self) -> None:
         # The app under test serves the repository's own static directory.
         for path in ("/", "/static/index.html", "/static/app.js", "/static/picker.js",
-                     "/static/app.css", "/static/app.js?v=20261215c"):
+                     "/static/app.css", "/static/app.js?v=20261215d"):
             for method in ("GET", "HEAD"):
                 response = self.client.request(method, path)
                 self.assertEqual((method, path, response.status_code), (method, path, 200))
