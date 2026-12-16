@@ -14,6 +14,7 @@
 
   const TICKET_ID = 'R-17';
   const TICKET_ORG = 'Northstar';
+  const TICKET_TICKER = 'MSFT';  // the company ticket R-17 and the capex card are about
   const POLL_MS = 1500;
   const HEALTH_MS = 30000;
   const MAX_POLL_ERRORS = 8;
@@ -73,6 +74,7 @@
   let pollInFlight = false;
   let pollErrors = 0;
   let memoryRowKey = null;
+  let capexAside = null;  // the capex figures put aside while another company is picked
 
   /* ------------------------------------------------------------------ utils */
 
@@ -186,6 +188,15 @@
 
   function canApprove(user) {
     return str(user && user.org).trim().toLowerCase() === TICKET_ORG.toLowerCase();
+  }
+
+  /**
+   * Ticket R-17 and the capex card are about Microsoft: they show only while MSFT is the
+   * picked company (static/picker.js), or while none is picked.
+   */
+  function isMsftContext() {
+    const ticker = typeof window.deskrelayTicker === 'function' ? window.deskrelayTicker() : '';
+    return !ticker || ticker === TICKET_TICKER;
   }
 
   /* -------------------------------------------------------------------- api */
@@ -902,6 +913,27 @@
     });
   }
 
+  /**
+   * An approved correction joins the evidence at once, as the card recall returns for it
+   * (firm memory, source "correction-<record id>"); the next answer's evidence replaces it.
+   */
+  function showCorrectionEvidence(recordId, text) {
+    const list = $.evidenceList;
+    const fact = text.replace(/\s+/g, ' ');  // one line, as the server stores it
+    // The "nothing here" notes no longer hold; the memory-offline warning stays.
+    list.querySelectorAll('.note:not(.note-warn)').forEach(function (note) { note.remove(); });
+    list.prepend(buildEvidenceCard({
+      dataset: TICKET_ORG.toLowerCase() + '_brain',
+      source: 'correction-' + recordId,
+      record_id: recordId,
+      snippet: fact,
+      text: fact
+    }));
+    $.evidenceCount.textContent = String(list.querySelectorAll('.ev').length);
+    $.evidenceCount.hidden = false;
+    list.scrollTop = 0;
+  }
+
   /* ------------------------------------------------------------------ capex */
 
   function placeDonutLabel(node, midPct, pct) {
@@ -970,6 +1002,19 @@
       coreName: str(raw.core_label),
       partName: str(raw.pilot_label)
     };
+    renderCapex();
+  }
+
+  /** The picked company changed: put Microsoft's cards away, or bring them back as they were. */
+  function syncTickerContext() {
+    if (!isMsftContext()) {
+      if (state.capex) capexAside = state.capex;
+      state.capex = null;
+    } else if (capexAside) {
+      state.capex = capexAside;
+      capexAside = null;
+    }
+    renderTicket();  // hides or shows the ticket card
     renderCapex();
   }
 
@@ -1264,7 +1309,8 @@
           settled = true;
           view.finish(answer, data.timing);
           view.setFollowups(Array.isArray(data.followups) ? data.followups : suggested);
-          if (data.capex) setCapex(data.capex);
+          // The capex card is Microsoft's: an answer never brings it back for another company.
+          if (data.capex && isMsftContext()) setCapex(data.capex);
           return true;
         } else if (event === 'error') {
           settled = true;
@@ -1298,6 +1344,7 @@
     state.sessionId = newSessionId();
     state.asked = [];
     state.capex = null;
+    capexAside = null;
     $.sessionLabel.textContent = 'Session ' + state.sessionId.slice(0, 8);
     $.messages.replaceChildren(buildWelcome());
     renderEvidence(null);
@@ -1358,6 +1405,7 @@
     const allowed = canApprove(state.user);
     const ticket = state.ticket;
     const c = state.correction;
+    $.ticketCard.hidden = !isMsftContext();  // Microsoft's ticket: away while another company is picked
     $.ticketCard.dataset.locked = allowed ? 'false' : 'true';
     $.ticketLocked.hidden = allowed;
     $.ticketTotals.hidden = !allowed;
@@ -1498,6 +1546,7 @@
   async function approveCorrection() {
     const c = state.correction;
     if (!canApprove(state.user) || c.busy || c.status === 'indexing' || c.status === 'remembered') return;
+    const approver = state.user.id;
     const text = $.correctionText.value.trim();
     if (!text) {
       c.error = 'Enter the correction before approving.';
@@ -1525,6 +1574,9 @@
       renderTicket();
       if (c.status === 'indexing') startPolling();
       loadTicket();
+      // Its evidence card, at once; only for the analyst who approved (a persona switch
+      // clears the panel, and another analyst's panel never gets this one's correction).
+      if (c.status !== 'failed' && state.user.id === approver) showCorrectionEvidence(recordId, text);
     } catch (err) {
       c.busy = false;
       c.status = 'idle';
@@ -1664,6 +1716,8 @@
     document.addEventListener('pointerdown', function (event) {
       if (openTip && !openTip.wrap.contains(event.target)) hideTip(openTip);
     });
+    // The ticket and the capex card follow the company picked in the header (static/picker.js).
+    document.addEventListener('deskrelay:ticker', syncTickerContext);
     bindEvidenceModal();
   }
 
