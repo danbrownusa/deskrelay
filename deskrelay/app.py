@@ -3,11 +3,17 @@
 Run: ``~/deskrelay-venv/bin/uvicorn deskrelay.app:app --port 8000``
 
 The ``X-User`` header names the demo user. ``deskrelay.security.require_user`` checks it
-on every ``/api`` route except the bootstrap ones (health, users, models, company). Tenant and
+on every ``/api`` route except the bootstrap ones (health, users, models). Tenant and
 datasets are derived from that user in ``deskrelay.policy``; nothing the client sends
 selects a dataset. ``session_id``
 is a client conversation id and is never passed to Cognee. All memory access goes
 through ``MemoryGateway``; this module never imports cognee.
+
+The chat's optional ``ticker`` is the company picked in the front end. The demo story
+(ticket R-17, the model draft, the corrections) is about one company, Microsoft. While
+another company is picked, memory about that story is put aside for the answer, its
+evidence and its follow-ups (``without_story``), and the picked company's live SEC
+EDGAR cards lead. With no ticker, or the story's own, nothing is put aside.
 
 Additions to the contract: ``POST /api/recall`` (the caller's raw scoped recall),
 ``GET /api/corrections`` (the caller's visible corrections) and the loopback-only
@@ -29,22 +35,24 @@ import re
 import time
 import uuid
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
+from functools import lru_cache
 from pathlib import Path
-from typing import Any, AsyncIterator, Literal
+from typing import Any, AsyncIterator, Collection, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import Scope
 
 from deskrelay.answer import NO_MEMORY_ANSWER, AnswerError, stream_answer
 from deskrelay.config import DEFAULT_DATA_DIR, REPO_ROOT, ConfigError, Settings, load_settings
-from deskrelay.followups import FollowupSplitter, clean_asked, pick_followups
+from deskrelay.followups import ASKED_CHARS, FollowupSplitter, clean_asked, pick_followups
+from deskrelay.live import UNKNOWN_TICKER_ANSWER, normalize_ticker, shown_ticker
 from deskrelay.memory import FOUND, MemoryGateway, MemoryGatewayError
 from deskrelay.policy import SHARING_ORG, USERS, User, dataset_label, visible_to
 from deskrelay.security import DemoUser, install_security, redact_secrets, require_user
@@ -63,6 +71,12 @@ STATIC_CACHE_CONTROL = "no-cache"
 OFFLINE_ANSWER = (
     "Memory is offline, so I cannot answer from the firm's memory right now. "
     "No guidance, review code or ticket action is available until it is back."
+)
+# A company other than the story's is picked, memory holds nothing about it and there
+# are no live facts for it either (EDGAR unreachable, or live data switched off).
+NO_COMPANY_ANSWER = (
+    "Memory holds nothing about {ticker}, and live SEC EDGAR data for it is not "
+    "available right now."
 )
 MEMORY_OK, MEMORY_EMPTY, MEMORY_OFFLINE = "ok", "empty", "offline"
 HEALTH_TTL_SECONDS = 3.0
@@ -114,15 +128,28 @@ def _suggested_correction(ticket_id: str) -> str | None:
 # --- request bodies -------------------------------------------------------------------
 
 
+# The bounds of the chat body's ``asked`` list. The front end sends its last 8 questions,
+# each cut to 300 characters (static/app.js), so a longer item is cut, never refused.
+ASKED_MAX_ITEMS = 20
+ASKED_MAX_CHARS = ASKED_CHARS
+
+
 class ChatBody(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     model: str | None = Field(default=None, max_length=100)
     session_id: str | None = Field(default=None, max_length=128)
     # Optional: the session's recent user questions, so follow-ups do not repeat them.
-    # Advisory only: anything in the list that is not a string is ignored.
-    asked: list[Any] | None = Field(default=None, max_length=50)
+    # Advisory and bounded: more than ASKED_MAX_ITEMS items is a 422. Of the rest only
+    # strings count; each is put on one line, stripped of injection markers and cut to
+    # ASKED_MAX_CHARS characters, and the newest dozen are kept (``clean_asked``).
+    asked: list[Any] | None = Field(default=None, max_length=ASKED_MAX_ITEMS)
     # Optional: the ticker chosen in the front end's company picker (live SEC data).
     ticker: str | None = Field(default=None, max_length=16)
+
+    @field_validator("asked")
+    @classmethod
+    def _bounded_asked(cls, value: list[Any] | None) -> list[str] | None:
+        return None if value is None else clean_asked(value)
 
 
 class RecallBody(BaseModel):
@@ -227,7 +254,100 @@ def build_cards(contexts: list[Any], sources: list[Any]) -> list[dict[str, Any]]
     return cards[:MAX_CARDS]
 
 
-def capex_summary(question: str, answer: str, recalled: Recalled) -> dict[str, Any] | None:
+# --- the picked company and the demo story ------------------------------------------------
+#
+# Everything seeded for the demo and every correction is about one company: the story's
+# (Microsoft). A chat that carries another company's ticker is about that company, so
+# what memory holds on the story is put aside for it.
+
+
+def story_ticker() -> str:
+    """The ticker of the demo story's company (``MSFT``), as EDGAR writes it."""
+    from deskrelay.edgar_seed import TICKER
+
+    story = _story()
+    return (story.ticker if story is not None else TICKER).upper()
+
+
+def picks_another_company(ticker: str | None) -> bool:
+    """True when ``ticker`` names a company other than the story's.
+
+    False for no ticker and for the story's own in any letter case. A value that cannot
+    be a ticker at all is "another company" too: it certainly is not the story's.
+    """
+    text = (ticker or "").strip()
+    return bool(text) and normalize_ticker(text) != story_ticker()
+
+
+@lru_cache(maxsize=8)
+def _story_pattern(terms: tuple[str, ...]) -> re.Pattern[str]:
+    words = "|".join(re.escape(term) for term in sorted(set(terms), key=len, reverse=True))
+    return re.compile(rf"(?<![A-Za-z0-9])(?:{words})(?![A-Za-z0-9])", re.IGNORECASE)
+
+
+def about_story(text: Any) -> bool:
+    """True when ``text`` names the demo story.
+
+    The story's company or ticker (Microsoft, MSFT), its ticket (R-17) or the id of a
+    source seeded for it (``edgar-msft-capex``, the ticket, the model draft, Meridian's
+    note). A correction's document names the company and the ticket, so it matches too.
+    """
+    from deskrelay.edgar_seed import (
+        COMPANY, MERIDIAN_NOTE_SOURCE_ID, MODEL_DRAFT_SOURCE_ID, PUBLIC_SOURCE_ID, TICKER,
+        TICKET_ID, TICKET_SOURCE_ID,
+    )
+
+    terms = (COMPANY, TICKER, TICKET_ID, PUBLIC_SOURCE_ID, TICKET_SOURCE_ID,
+             MODEL_DRAFT_SOURCE_ID, MERIDIAN_NOTE_SOURCE_ID)
+    story = _story()
+    if story is not None:
+        terms += (story.company, story.ticker)
+    return _story_pattern(terms).search(str(text or "")) is not None
+
+
+def without_story(recalled: Recalled, story_records: Collection[str] = ()) -> Recalled:
+    """``recalled`` with the memory about the demo story put aside.
+
+    For a chat about another company. The unit is a dataset's whole recalled context,
+    not a passage inside it: a graph context mixes a document's passages with entity
+    nodes and relationship lines taken from it, and those often carry a figure without
+    naming the company, so dropping only the passages that say "Microsoft" would leave
+    its numbers behind, unattributed. A dataset is put aside when its context or one of
+    its evidence cards names the story (``about_story``) or when one of its cards is a
+    correction in ``story_records`` (the corrections the ledger files under the story's
+    ticket). Its memory card, its evidence cards and its corrections go together.
+
+    What is left describes memory for this chat: ``empty`` when nothing is. An offline
+    or already empty recall is returned as it is.
+    """
+    if recalled.memory_state != MEMORY_OK:
+        return recalled
+    records = set(story_records)
+    aside = {card["dataset"] for card in recalled.memories if about_story(card["context"])}
+    for card in recalled.cards:
+        named = " ".join(str(card.get(key) or "") for key in ("source", "snippet", "text"))
+        if card.get("record_id") in records or about_story(named):
+            aside.add(card["dataset"])
+    if not aside:
+        return recalled
+    memories = [card for card in recalled.memories if card["dataset"] not in aside]
+    cards = [card for card in recalled.cards if card["dataset"] not in aside]
+    return replace(
+        recalled,
+        memory_state=MEMORY_OK if memories else MEMORY_EMPTY,
+        datasets=[
+            {**item, "state": MEMORY_EMPTY, "context": ""} if item["dataset"] in aside else item
+            for item in recalled.datasets
+        ],
+        cards=cards,
+        context="\n\n".join(f"[{card['dataset']}]\n{card['context']}" for card in memories),
+        memories=memories,
+        corrections=[card["record_id"] for card in cards if card.get("record_id")],
+    )
+
+
+def capex_summary(question: str, answer: str, recalled: Recalled,
+                  ticker: str | None = None) -> dict[str, Any] | None:
     """The reconciled capex breakdown, when the answer is that reconciliation.
 
     Every number is one of the story's EDGAR facts (``deskrelay.edgar_seed``): the
@@ -237,11 +357,14 @@ def capex_summary(question: str, answer: str, recalled: Recalled) -> dict[str, A
     filing's total and its first-quarter component, the answer itself states the total,
     and no uncorrected firm draft governs (a draft claiming the double-counted sum with
     no approved correction in evidence means the answer is the draft's figure).
+
+    ``ticker`` is the company picked in the front end, if any. The breakdown is the
+    story company's, so it is never given while another company is picked.
     """
     from deskrelay.edgar_seed import mentions
 
     story = _story()
-    if story is None:
+    if story is None or picks_another_company(ticker):
         return None
     text = f"{question}\n{answer}"
     if not _CAPEX_TOPIC.search(text):
@@ -426,6 +549,24 @@ class Runtime:
             # What recall itself established: which approved corrections came back.
             corrections=[card["record_id"] for card in cards if card.get("record_id")],
         )
+
+    def story_records(self, record_ids: Collection[str]) -> set[str]:
+        """Which of the recalled corrections the ledger files under the story's ticket.
+
+        The ledger is the record of what a correction corrects. A failed read is logged
+        and leaves the answer to what the correction's own text says (``about_story``).
+        """
+        from deskrelay.edgar_seed import TICKET_ID
+
+        found: set[str] = set()
+        try:
+            for record_id in record_ids:
+                row = self.store.get_correction(record_id)
+                if row is not None and row["ticket_id"] == TICKET_ID:
+                    found.add(record_id)
+        except Exception as error:
+            log.warning("Correction ledger read failed: %s", type(error).__name__)
+        return found
 
     # -- corrections ---------------------------------------------------------------
 
@@ -686,14 +827,18 @@ def create_app(gateway: Any = None, store: Store | None = None,
     bad_ticker = "ticker: must be 1 to 6 letters, '.' or '-'"
 
     @app.get("/api/company")
-    async def company(ticker: str = "") -> dict[str, Any]:
+    async def company(ticker: str = "",
+                      demo: DemoUser = Depends(require_user)) -> dict[str, Any]:
         """Resolve a picked ticker to its SEC registrant, for the company picker.
 
         Public data, the same for every firm, read from EDGAR's ticker list (cached a
-        day), so like the other bootstrap routes it needs no persona. ``found`` is false
-        for a ticker EDGAR does not list; ``unavailable`` is added when the list could
-        not be read at all, which is not the same as "no such company".
+        day). It still needs a persona, like every route that is not a bootstrap one:
+        a lookup makes this server call the SEC. ``found`` is false for a ticker EDGAR
+        does not list; ``unavailable`` is added when the list could not be read at all,
+        which is not the same as "no such company".
         """
+        policy_user(demo)
+        ticker = ticker.strip()
         if not TICKER_PARAM.fullmatch(ticker):
             raise HTTPException(status_code=422, detail=bad_ticker)
         shown = ticker.upper()
@@ -720,6 +865,9 @@ def create_app(gateway: Any = None, store: Store | None = None,
         ticker = (body.ticker or "").strip() or None  # blank means no company is picked
         if ticker is not None and not TICKER_PARAM.fullmatch(ticker):
             raise HTTPException(status_code=422, detail=bad_ticker)
+        # A picked company other than the story's: the chat is about that company.
+        other_company = picks_another_company(ticker)
+        picked_name = (normalize_ticker(ticker) or shown_ticker(ticker)) if ticker else ""
         names = runtime.chat_models
         requested = (body.model or "").strip() or None  # blank means the default model
         model = requested or (names[0] if names else None)
@@ -729,7 +877,7 @@ def create_app(gateway: Any = None, store: Store | None = None,
         # and is never passed to Cognee, so no memory lane is shared between sessions.
 
         live_source = getattr(app.state, "live", None)
-        asked = clean_asked(body.asked)
+        asked = body.asked or []  # cleaned and bounded by ChatBody
 
         async def events() -> AsyncIterator[str]:
             # Live SEC EDGAR facts are looked up beside recall. When the question names
@@ -749,18 +897,44 @@ def create_app(gateway: Any = None, store: Store | None = None,
                         live = await live_task
                     except Exception as error:  # live data is an extra, never fatal
                         log.warning("Live lookup failed: %s", type(error).__name__)
-                # Live cards follow the memory cards; memory_state describes memory only.
                 live_cards = live.evidence_cards() if live is not None else []
                 live_memories = live.memory_cards() if live is not None else []
-                yield sse("evidence", {"memory_state": recalled.memory_state,
-                                       "cards": recalled.cards + live_cards})
+                # The picked ticker, when EDGAR's list was read and does not hold it.
+                unknown = getattr(live, "unknown", None) if live is not None else None
+                followup_scope: dict[str, Any] = {}
+                if other_company:
+                    # Another company than the story's is picked. What memory holds on
+                    # the story (its filing facts, ticket R-17, the draft, corrections)
+                    # is put aside, and the picked company's live cards lead.
+                    recalled = without_story(
+                        recalled, runtime.story_records(recalled.corrections))
+                    cards = live_cards + recalled.cards
+                    memories = live_memories + recalled.memories
+                    # No firm-memory suggestion when the firm holds nothing on this
+                    # company, and none about the story unless the question named it.
+                    followup_scope["firm_memory"] = bool(recalled.memories)
+                    if not about_story(message):
+                        followup_scope["avoid"] = about_story
+                else:
+                    # Live cards follow the memory cards.
+                    cards = recalled.cards + live_cards
+                    memories = recalled.memories + live_memories
+                if unknown:
+                    cards = live_cards  # the answer rests on nothing but that finding
+                # memory_state describes memory only.
+                yield sse("evidence", {"memory_state": recalled.memory_state, "cards": cards})
                 answer_s, used_model = 0.0, None
                 followups: list[str] = []
-                if recalled.memory_state == MEMORY_OFFLINE:
+                if unknown:
+                    # No company to answer about: said plainly, and no model is asked.
+                    answer = UNKNOWN_TICKER_ANSWER.format(ticker=unknown)
+                    yield sse("token", {"t": answer})
+                elif recalled.memory_state == MEMORY_OFFLINE:
                     answer = OFFLINE_ANSWER
                     yield sse("token", {"t": answer})
                 elif recalled.memory_state == MEMORY_EMPTY and not live_memories:
-                    answer = NO_MEMORY_ANSWER
+                    answer = (NO_COMPANY_ANSWER.format(ticker=picked_name)
+                              if other_company else NO_MEMORY_ANSWER)
                     yield sse("token", {"t": answer})
                 else:
                     settings = runtime.settings
@@ -778,7 +952,6 @@ def create_app(gateway: Any = None, store: Store | None = None,
                             live.companies, live.failed, getattr(live, "picked", None))
                     if asked:
                         live_args["asked"] = asked
-                    memories = recalled.memories + live_memories
                     # The model ends its answer with a machine-read follow-ups line.
                     # The splitter holds that line back, so only the answer is streamed.
                     splitter = FollowupSplitter()
@@ -802,7 +975,7 @@ def create_app(gateway: Any = None, store: Store | None = None,
                     try:
                         followups = pick_followups(
                             splitter.tail, question=message, memories=memories, asked=asked,
-                            live=live, corrections=recalled.corrections,
+                            live=live, corrections=recalled.corrections, **followup_scope,
                         )
                     except Exception as error:  # suggestions are an extra, never fatal
                         log.warning("Follow-ups failed: %s", type(error).__name__)
@@ -812,10 +985,10 @@ def create_app(gateway: Any = None, store: Store | None = None,
                     "memory_state": recalled.memory_state,
                     "model": used_model,
                 }
-                capex = capex_summary(message, answer, recalled)
+                capex = capex_summary(message, answer, recalled, ticker)
                 if capex and recalled.memory_state == MEMORY_OK:
                     done["capex"] = capex
-                if live is not None and live.companies:
+                if live is not None and (live.companies or unknown):
                     done["live"] = live.done_field()
                 if followups:
                     done["followups"] = followups

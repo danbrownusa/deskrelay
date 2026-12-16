@@ -143,7 +143,7 @@
     let answer;
     try {
       const res = await window.fetch('/api/company?ticker=' + encodeURIComponent(ticker), {
-        headers: { Accept: 'application/json' },
+        headers: { Accept: 'application/json', 'X-User': (document.querySelector('#personaMenu [aria-selected="true"]') || picker).getAttribute('data-user') || 'maya' },
         credentials: 'same-origin',
         cache: 'no-store'
       });

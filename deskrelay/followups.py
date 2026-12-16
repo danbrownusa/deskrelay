@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, Iterable, Sequence
+from typing import Any, Callable, Iterable, Sequence
 
 from deskrelay.security import strip_injection_markers
 
@@ -19,7 +19,7 @@ MARKER = "@@FOLLOWUPS@@"
 COUNT = 3
 MAX_CHARS = 110
 ASKED_LIMIT = 12
-ASKED_CHARS = 300
+ASKED_CHARS = 200
 EVIDENCE_CARD_CHARS = 20_000  # the cut-off the chat model's memory cards get
 
 # An ISO date is one token, so its month and day never count as figures of their own.
@@ -144,24 +144,29 @@ def _same(text: str) -> str:
     return _NOT_WORD.sub(" ", text.lower()).strip()
 
 
-def _acceptable(text: str, allowed: set[str], taken: set[str]) -> bool:
+Avoid = Callable[[str], bool]  # True for a suggestion that must not be made
+
+
+def _acceptable(text: str, allowed: set[str], taken: set[str], avoid: Avoid | None = None) -> bool:
     if not text or len(text) > MAX_CHARS or "@@" in text:
         return False
     if _URL.search(text) or strip_injection_markers(text).strip() != text:
         return False
     if _same(text) in taken or not _same(text):
         return False
+    if avoid is not None and avoid(text):
+        return False
     return all(key in allowed for key, _ in _number_keys(text))
 
 
 def parse_followups(
-    tail: str | None, evidence: str, asked: Iterable[str] = ()
+    tail: str | None, evidence: str, asked: Iterable[str] = (), *, avoid: Avoid | None = None,
 ) -> list[str] | None:
     """The model's three follow-ups, or None when the line is missing or breaks a rule.
 
     The rules: a JSON array of exactly three strings, each at most ``MAX_CHARS`` long,
-    with no URL, no number that ``evidence`` does not hold, and no repeat of a question
-    in ``asked`` or of another suggestion.
+    with no URL, no number that ``evidence`` does not hold, no repeat of a question
+    in ``asked`` or of another suggestion, and nothing ``avoid`` says to leave out.
     """
     if not tail:
         return None
@@ -181,7 +186,7 @@ def parse_followups(
         if not isinstance(item, str):
             return None
         text = _SPACE.sub(" ", item).strip()
-        if not _acceptable(text, allowed, taken):
+        if not _acceptable(text, allowed, taken, avoid):
             return None
         taken.add(_same(text))
         found.append(text)
@@ -257,21 +262,27 @@ def _memory_candidates(question: str, corrections: bool) -> list[str]:
 
 def fallback_followups(
     *, question: str, evidence: str, asked: Iterable[str] = (), live: Any = None,
-    corrections: bool = False,
+    corrections: bool = False, firm_memory: bool = True, avoid: Avoid | None = None,
 ) -> list[str]:
     """Up to three deterministic follow-ups, built without a model.
 
     With live EDGAR facts they name the ticker and the line items EDGAR reports for it;
     otherwise they follow the topic of the question. Each one passes the same rules as a
     model suggestion, so none repeats an asked question or carries an unseen number.
+    ``firm_memory`` is False when the answer had no memory of the firm's to draw on (a
+    picked company the firm holds nothing about): the questions about the firm's working
+    figure, its notes and its corrections are then left out.
     """
     allowed = evidence_numbers(evidence)
     taken = {_same(item) for item in asked}
     found: list[str] = []
-    for text in _live_candidates(live) + _memory_candidates(question, corrections):
+    candidates = _live_candidates(live)
+    if firm_memory:
+        candidates += _memory_candidates(question, corrections)
+    for text in candidates:
         if len(found) == COUNT:
             break
-        if _acceptable(text, allowed, taken):
+        if _acceptable(text, allowed, taken, avoid):
             taken.add(_same(text))
             found.append(text)
     return found
@@ -279,12 +290,18 @@ def fallback_followups(
 
 def pick_followups(
     tail: str | None, *, question: str, memories: Any, asked: Sequence[str] = (),
-    live: Any = None, corrections: Sequence[str] | None = None,
+    live: Any = None, corrections: Sequence[str] | None = None, firm_memory: bool = True,
+    avoid: Avoid | None = None,
 ) -> list[str]:
-    """The model's follow-ups when they pass every rule, else the deterministic ones."""
+    """The model's follow-ups when they pass every rule, else the deterministic ones.
+
+    ``avoid`` is an extra rule for both: a suggestion it returns True for is not made
+    (the chat passes one when another company than the demo story's is picked, so no
+    suggestion is about the story's company). ``firm_memory``: see ``fallback_followups``.
+    """
     evidence = evidence_text(memories)
     already = [question, *asked]
-    return parse_followups(tail, evidence, already) or fallback_followups(
+    return parse_followups(tail, evidence, already, avoid=avoid) or fallback_followups(
         question=question, evidence=evidence, asked=already, live=live,
-        corrections=bool(corrections),
+        corrections=bool(corrections), firm_memory=firm_memory, avoid=avoid,
     )

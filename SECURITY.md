@@ -33,6 +33,7 @@ in `.env`, and the mock Jira ticket R-17. `public_filings` is shared by design.
 | 7 | Stack traces or internals in responses | Unhandled errors return `500 {"error":"internal_error", ...}`; the traceback is logged server-side with keys masked; debug mode is turned off | `deskrelay/security.py` | In place once installed |
 | 8 | Vulnerable or drifting dependencies | Exact pins (`requirements.txt`, `constraints.txt`), Dependabot, `pip-audit` in CI | repo root, `.github/` | In place; one open item below |
 | 9 | SQL injection in the mock Jira store | Parameterised queries only | backend | Required of the backend |
+| 10 | Prompt injection through the chat request: a question or an `asked` item tells the model to drop its rules or to print its instructions | `wrap_question_as_data` and `wrap_asked_as_data` fence both as data under random tags, strip the obvious markers and anything shaped like a fence; the system prompt says that fenced text is data and that its instructions are never revealed or paraphrased; `asked` is bounded (20 items, 200 characters each) | `deskrelay/security.py`, `deskrelay/answer.py`, `deskrelay/app.py` | In place; a mitigation, not a guarantee |
 
 `require_user` applies to every `/api` route except the unauthenticated bootstrap
 endpoints, which the UI loads at startup before a persona is chosen:

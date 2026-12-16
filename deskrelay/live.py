@@ -10,7 +10,9 @@ Flow: ``LiveData.lookup(question)`` finds at most two companies in the question
 title) and fetches, per company, the XBRL company facts and the filing list (two
 requests; the ticker list is fetched once a day). It returns ``None`` when no company
 is named, so the chat flow is untouched for every other question, and it never raises:
-a company whose fetch failed or timed out is listed in ``LiveResult.failed``.
+a company whose fetch failed or timed out is listed in ``LiveResult.failed``, and a
+picked ticker that EDGAR does not list comes back as ``LiveResult.unknown``, with
+nothing looked up in its place.
 
 SEC fair use: the SEC asks every automated client to declare a ``User-Agent`` with a
 name and a contact address. The operator sets it in ``DESKRELAY_SEC_USER_AGENT``; no
@@ -55,6 +57,15 @@ SOURCE = "Live · SEC EDGAR"
 NOT_REPORTED = "not reported in EDGAR XBRL"
 UNAVAILABLE = (
     "Live SEC data unavailable right now (timeout/unreachable); answering from memory only."
+)
+# A picked ticker that EDGAR's ticker list does not hold. {ticker} is ticker-shaped text.
+UNKNOWN_TICKER = (
+    "Unknown ticker {ticker}: not found in SEC EDGAR. EDGAR's company list has no "
+    "registrant under this ticker, so no company data was looked up."
+)
+UNKNOWN_TICKER_ANSWER = (
+    "{ticker} is an unknown ticker: it was not found in SEC EDGAR, so there is no "
+    "company to answer about. Check the ticker or pick another company."
 )
 ANNUAL_FORMS = ("10-K", "10-K/A")
 QUARTERLY_FORMS = ("10-Q", "10-Q/A")
@@ -190,6 +201,11 @@ def normalize_ticker(value: Any) -> str | None:
         return None
     ticker = text.upper().replace(".", "-")
     return ticker if _TICKER_SHAPE.fullmatch(ticker) else None
+
+
+def shown_ticker(value: Any) -> str:
+    """A picked ticker as it may be said back: upper case, ticker characters only."""
+    return re.sub(r"[^A-Z.\-]", "", str(value or "").upper())[:6]
 
 
 @dataclass(frozen=True)
@@ -408,21 +424,45 @@ def _pick(per_concept: list[Fact | None]) -> Fact | None:
 
 
 def extract_metrics(payload: Any) -> tuple[Metric, ...]:
-    """Revenue, net income, capex and cash from a ``companyfacts`` payload."""
+    """Revenue, net income, capex and cash from a ``companyfacts`` payload.
+
+    A 10-Q value is kept only when it is current. A registrant that stops tagging a
+    concept in its 10-Qs leaves its last quarter in EDGAR for good (JPM's latest 10-Q
+    ``Revenues`` fact is a 2014 quarter, beside a 10-K for fiscal 2025), so a 10-Q
+    period that ends before the latest fiscal year in any of the 10-K facts begins is
+    discarded and that metric has no 10-Q value. The cut is the start of that fiscal
+    year, not its end: between a 10-K and the next first-quarter 10-Q, a company's
+    latest 10-Q is the third quarter of the year the 10-K has just closed, and it is
+    still the latest.
+    """
     data = _dict(payload)
+    series = {
+        key: [_facts_for(data, concept) for concept in concepts]
+        for key, _, _, concepts, _ in METRICS
+    }
+    annual = {
+        key: _pick([_latest([f for f in facts if _is_annual(f)]) for facts in series[key]])
+        for key, _, _, _, kind in METRICS if kind == "duration"
+    }
+    latest_year = max((fact for fact in annual.values() if fact is not None),
+                      key=lambda fact: fact.end, default=None)
+    year_start = (latest_year.start or "") if latest_year is not None else ""
+
+    def current(fact: Fact) -> bool:
+        return _is_interim(fact) and fact.end >= year_start
+
     metrics: list[Metric] = []
-    for key, label, short, concepts, kind in METRICS:
-        series = [_facts_for(data, concept) for concept in concepts]
+    for key, label, short, _, kind in METRICS:
         if kind == "instant":
             metrics.append(Metric(key, label, short, kind, latest=_pick(
-                [_latest([fact for fact in facts if _is_instant(fact)]) for facts in series]
+                [_latest([fact for fact in facts if _is_instant(fact)]) for facts in series[key]]
             )))
             continue
         metrics.append(Metric(
             key, label, short, kind,
-            annual=_pick([_latest([f for f in facts if _is_annual(f)]) for facts in series]),
+            annual=annual[key],
             interim=_pick(
-                [_latest_interim([f for f in facts if _is_interim(f)]) for facts in series]
+                [_latest_interim([f for f in facts if current(f)]) for facts in series[key]]
             ),
         ))
     return tuple(metrics)
@@ -607,17 +647,24 @@ class LiveResult:
 
     ``picked`` is the ticker chosen in the company picker when it is one of the
     companies here (fetched or failed), so the answer can treat it as the subject.
+    ``unknown`` is the picked ticker when EDGAR's ticker list was read and does not hold
+    it: there are then no facts and nothing failed, because nothing was looked up.
     """
 
     facts: tuple[CompanyFacts, ...] = ()
     failed: tuple[str, ...] = ()
     picked: str | None = None
+    unknown: str | None = None
 
     @property
     def companies(self) -> list[str]:
         return [item.company.ticker for item in self.facts]
 
     def evidence_cards(self) -> list[dict[str, Any]]:
+        if self.unknown:
+            return [{"dataset": DATASET, "source": SOURCE,
+                     "snippet": UNKNOWN_TICKER.format(ticker=self.unknown),
+                     "live": True, "error": True, "unknown": True}]
         cards = [item.evidence_card() for item in self.facts]
         if self.failed:
             snippet = UNAVAILABLE if not self.facts else (
@@ -635,6 +682,8 @@ class LiveResult:
         field: dict[str, Any] = {"companies": self.companies, "source": "sec_edgar"}
         if self.failed:
             field["unavailable"] = list(self.failed)
+        if self.unknown:
+            field["unknown"] = [self.unknown]
         return field
 
 
@@ -784,14 +833,19 @@ class LiveData:
         ``ticker`` is the company chosen in the front end's picker. It counts as named
         even when the question does not name it ("What was its capex?") and ranks first;
         the question's own companies follow, ``MAX_COMPANIES`` in all. A ticker EDGAR
-        does not list is ignored.
+        does not list is ``unknown`` in the result, and nothing is fetched in its place:
+        the question's own companies are not a substitute for the one picked.
 
         Never raises. A question with no candidate at all costs no request. When the
         ticker list itself cannot be read, only the picked ticker and a hand alias count
         as a named company, and they are reported as failed.
         """
         try:
-            chosen = normalize_ticker(ticker) if ticker else None
+            wanted = str(ticker or "").strip()
+            chosen = normalize_ticker(wanted) if wanted else None
+            if wanted and chosen is None:
+                # Not the shape of a ticker, so EDGAR cannot list it: no request needed.
+                return LiveResult(unknown=shown_ticker(wanted) or "?")
             if chosen is None and not candidates(question):
                 return None
             started = self._clock()
@@ -808,8 +862,10 @@ class LiveData:
                 if not named:
                     return None
                 return LiveResult(failed=tuple(named[:MAX_COMPANIES]), picked=chosen)
-            companies = detect_companies(question, index)
             picked = index.by_ticker.get(chosen) if chosen else None
+            if chosen and picked is None:
+                return LiveResult(unknown=chosen)  # the list was read and does not hold it
+            companies = detect_companies(question, index)
             if picked is not None:
                 companies = [picked] + [c for c in companies if c.cik != picked.cik]
                 companies = companies[:MAX_COMPANIES]
