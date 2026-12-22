@@ -4,9 +4,9 @@
 cognee==1.6.13
 python-dotenv==1.2.4
 # Installed with cognee; pinned here because deskrelay/answer.py calls it directly.
-litellm==1.113.5
+litellm==1.114.2
 # Web backend. Installed with cognee; pinned here because the FastAPI app and
 # deskrelay/security.py use them directly.
-fastapi==0.168.1
-starlette==1.10.0
-uvicorn==0.57.0
+fastapi==0.168.3
+starlette==1.11.1
+uvicorn==0.58.0
